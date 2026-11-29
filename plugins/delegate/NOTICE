@@ -1,0 +1,7 @@
+TokenLean delegate plugin
+Copyright TokenLean contributors. Licensed under the Apache License, Version 2.0.
+
+The idea of blocking whole-file reads of large files with a PreToolUse hook and handing
+them to a cheaper worker model comes from "shunt" in spotify/portal-ai-plugins
+(https://github.com/spotify/portal-ai-plugins, Apache-2.0). This plugin is an independent
+implementation; no code from that project is included.

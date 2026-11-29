@@ -1,0 +1,11 @@
+{
+  "_note": "Paths are relative to the repo root and are all public (OSS) files. Expected answers are derived from each file with ast at run time, so a scenario stays valid as the files change.",
+  "scenarios": [
+    {"name": "one-file-800-lines", "paths": ["src/proxy/middleware/g19_headroom.py"]},
+    {"name": "one-file-1700-lines", "paths": ["src/proxy/middleware/g06_routing.py"]},
+    {"name": "one-file-3400-lines", "paths": ["src/proxy/main.py"]},
+    {"name": "three-files-2400-lines", "paths": ["src/proxy/middleware/g05_cache.py",
+                                                 "src/proxy/billing/metering.py",
+                                                 "src/proxy/middleware/g19_headroom.py"]}
+  ]
+}

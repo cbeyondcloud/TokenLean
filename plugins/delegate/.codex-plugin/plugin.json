@@ -1,0 +1,7 @@
+{
+  "name": "delegate",
+  "version": "0.1.0",
+  "description": "Keeps large files out of the expensive model's context: whole-file shell reads of big files are answered by a cheap worker model through your TokenLean proxy.",
+  "license": "Apache-2.0",
+  "hooks": "./codex/hooks.json"
+}

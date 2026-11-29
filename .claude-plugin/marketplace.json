@@ -1,0 +1,11 @@
+{
+  "name": "tokenlean",
+  "owner": { "name": "TokenLean" },
+  "plugins": [
+    {
+      "name": "delegate",
+      "source": "./plugins/delegate",
+      "description": "Answer questions about large files with a cheap worker model through your TokenLean proxy, instead of reading them into the main model's context."
+    }
+  ]
+}

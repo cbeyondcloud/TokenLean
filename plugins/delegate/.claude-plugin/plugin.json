@@ -1,0 +1,10 @@
+{
+  "name": "delegate",
+  "version": "0.1.0",
+  "description": "Keeps large files out of the expensive model's context: whole-file reads of big files are answered by a cheap worker model through your TokenLean proxy.",
+  "author": { "name": "TokenLean" },
+  "homepage": "https://github.com/cbeyondcloud/TokenLean/tree/main/plugins/delegate",
+  "repository": "https://github.com/cbeyondcloud/TokenLean",
+  "license": "Apache-2.0",
+  "keywords": ["tokens", "cost", "delegation", "tokenlean"]
+}

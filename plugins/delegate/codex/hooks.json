@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$PLUGIN_ROOT/scripts/check_read.py\" --client codex 2>/dev/null || python \"$PLUGIN_ROOT/scripts/check_read.py\" --client codex",
+            "timeout": 10,
+            "statusMessage": "TokenLean delegate: checking file size"
+          }
+        ]
+      }
+    ]
+  }
+}

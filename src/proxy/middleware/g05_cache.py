@@ -490,7 +490,7 @@ _ANSWER_NEUTRAL_PARAMS = frozenset({
     "x_template_version",
     # Prompt layout and compression, which preserve the answer by design, and the prompt
     # echo (attached after the cache).
-    "x_prefix_profile", "x_compress_user", "x_echo_prompt",
+    "x_prefix_profile", "x_compress_user", "x_preserve_content", "x_echo_prompt",
 })
 
 

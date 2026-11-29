@@ -370,11 +370,13 @@ providers:
 - name: openrouter
   adapter: generic
   litellm_prefix: openrouter
-  # Free models ($0). Verify the exact slug on each model's OpenRouter page (vendor/model:free).
+  # Free models ($0), checked against OpenRouter's model list on 2026-11-29. OpenRouter
+  # renames and retires free models often, so verify a slug on its model page
+  # (vendor/model:free); any `openrouter/` model routes whether or not it is listed here.
   models:
-  - openrouter/openai/gpt-oss-120b:free        # gpt-oss-120b (free)
-  - openrouter/google/gemma-4-31b:free         # Gemma 4 31B (free)
-  - openrouter/nvidia/nemotron-3-ultra:free    # Nemotron 3 Ultra (free)
+  - openrouter/nvidia/nemotron-3.5-lightning:free       # Nemotron 3.5 Lightning (free)
+  - openrouter/google/gemma-4-31b-it:free               # Gemma 4 31B (free)
+  - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free   # Nemotron 3 Ultra (free)
   model_prefixes:
   - openrouter/
 # OpenCode Zen — curated OpenAI-compatible gateway (config-only, generic adapter). Send models

@@ -21,6 +21,41 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-11-29
+
+### JSON repair re-ask now goes to the provider that served the request — Bug fix
+With `validate_output: repair`, the one corrective call made for a malformed JSON answer was sent
+with the bare model name, skipping the provider entry's routing (`api_base`, `api_version`,
+`litellm_prefix`, `route_prefix`). On Azure, an OpenAI-compatible endpoint or a prefixed provider it
+went to the wrong place and the repair quietly failed. Its key was picked by substring, so a model
+such as `openrouter/openai/...` was sent the OpenAI key. The re-ask is now routed and keyed like the
+served call. With `validate_output` off (the default) nothing changes.
+
+### OpenRouter free-model examples refreshed — Bug fix
+The three free OpenRouter models listed in `config.yaml.template`, and in the lite Helm chart's copy,
+were no longer in OpenRouter's model list (checked 2026-11-29). They are replaced with three that
+are, and `scripts/local/live_run_check.sh` uses one of them. Any `openrouter/<vendor>/<model>` still
+routes whether or not it is listed.
+
+## 2026-11-27
+
+### Coding-agent plugin that hands large-file reads to a cheap worker model through the proxy — Enhancement (OSS)
+`plugins/delegate/` works with Claude Code (marketplace `tokenlean`), Codex CLI, Gemini CLI and
+Cursor. When the agent goes to read a file over 350 lines whole, a hook stops it and tells it to ask
+a cheap worker model through the proxy, so redaction, injection checks, the tenant's key and usage
+attribution (`X-Agentic-Agent: bulk-reader`) apply. Only the answer, with `path:line` citations,
+enters context. With no proxy configured the hook allows every read; on Codex only shell reads are
+caught. `measure_read_share.py` checks it saves you anything first: on our own Claude Code sessions
+such reads were 0.2–0.3% of input cost. The idea comes from Spotify's shunt (Apache-2.0).
+- **OSS:** new request header `X-Preserve-Content: true`. With it, G1 and G19 leave the request's
+  messages as written. The plugin sends it because G19's text strategy re-joined lines and dropped
+  repeated sentences in a line-numbered file. Absent, requests are unchanged.
+
+### Docs gave the wrong local port for the proxy — Bug fix
+README and the client onboarding guide gave `http://localhost:8000` as the local proxy address in
+the Claude Code and SDK examples. Docker Compose publishes the proxy on port 4000, so those
+examples now use `http://localhost:4000`.
+
 ## 2026-11-26
 
 ### Set up webhooks from the portal, and email trial warnings — Enhancement [Enterprise]

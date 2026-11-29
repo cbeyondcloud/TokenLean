@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/check_read.py\" 2>/dev/null || python \"${CLAUDE_PLUGIN_ROOT}/scripts/check_read.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
