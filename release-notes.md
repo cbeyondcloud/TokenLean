@@ -23,6 +23,14 @@ date changes.
 
 ## 2026-11-29
 
+### Portal tabs for agents, routing rules, tool policy and webhooks load again — Bug fix [Enterprise]
+The managed portal's server forwards only the API paths on its list to the proxy, and answers any
+other one with the page itself. The Agents, Routing, Tool Policy and Webhooks tabs and the trial card
+were not on the list, so each showed "unavailable" in the browser while the proxy served their data
+correctly; our deploy checks called the proxy directly and missed it. They are on the list now, a test
+checks every path the portal pages call, and the deploy check fetches these tabs through the portal.
+Self-hosters have nothing to upgrade — <https://tokenlean.cbeyond.cloud/>
+
 ### Trial warnings reach tenants that have stopped calling — Enhancement [Enterprise]
 Trial warnings and the expiry notice were sent only when the tenant made a request, so a trial whose
 days ran out while the tenant was quiet ended without a webhook or email. The managed service now
