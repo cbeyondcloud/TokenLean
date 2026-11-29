@@ -108,6 +108,18 @@ export AB_PROVIDERS
 command -v docker >/dev/null 2>&1 || die "Docker not found. Install Docker and retry."
 docker info >/dev/null 2>&1       || die "Docker daemon not running. Start it and retry."
 
+# The compose files the running proxy was started from. `up`/`build` with the base file
+# alone would replace a commercial-stack proxy (docker-compose.commercial.yml) with the
+# OSS image. `restart` and `exec` need no files: they act on the running containers.
+COMPOSE_FILES=(-f docker-compose.yml)
+case "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' token-opt-proxy 2>/dev/null)" in
+  *docker-compose.commercial.yml*)
+    if [ -f docker-compose.commercial.yml ]; then
+      COMPOSE_FILES+=(-f docker-compose.commercial.yml)
+      info "the running stack is the commercial one; keeping it (docker-compose.commercial.yml)"
+    fi ;;
+esac
+
 # 2. Proxy config — create from template on first run --------------------------
 if [ ! -f config/config.yaml ]; then
   [ -f config/config.yaml.template ] || die "config/config.yaml.template is missing."
@@ -198,13 +210,13 @@ fi
 before="$(proxy_started_at)"
 if [ "$REBUILD" = 1 ]; then
   info "building + (re)starting stack (docker compose up -d --build)..."
-  docker compose up -d --build || die "docker compose up failed. Try: bash scripts/local/deploy-local.sh"
+  docker compose "${COMPOSE_FILES[@]}" up -d --build || die "docker compose up failed. Try: bash scripts/local/deploy-local.sh"
 else
   info "building the proxy image from your checkout (cached no-op if unchanged)..."
-  docker compose build --quiet proxy \
+  docker compose "${COMPOSE_FILES[@]}" build --quiet proxy \
     || info "WARNING: proxy image build failed - measuring the EXISTING image, which may not match your checkout."
   info "starting stack (docker compose up -d)..."
-  docker compose up -d || die "docker compose up failed. Try: bash scripts/local/deploy-local.sh"
+  docker compose "${COMPOSE_FILES[@]}" up -d || die "docker compose up failed. Try: bash scripts/local/deploy-local.sh"
 fi
 info "waiting for proxy health..."
 wait_healthy 40 || die "proxy did not become healthy in ~2min. Check: docker compose logs proxy"

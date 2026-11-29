@@ -256,7 +256,7 @@ client = anthropic.Anthropic(
 export ANTHROPIC_BASE_URL="$PROXY_ENDPOINT"     # e.g. http://localhost:4000 — no /v1
 export ANTHROPIC_AUTH_TOKEN="$PROXY_API_KEY"    # sent as Bearer (or ANTHROPIC_API_KEY → x-api-key)
 ```
-Optional **coding-agent plugin** (`plugins/delegate/`, for Claude Code, Codex CLI, Gemini CLI and Cursor): when the agent goes to read a large file whole, the plugin hands the question to a cheap worker model through the proxy, and only the short answer (with `path:line` citations) enters context. Measure first with `plugins/delegate/scripts/measure_read_share.py`: on our own sessions such reads were only 0.2–0.3% of input cost. See [Client onboarding](docs/client-onboarding.md#coding-agent-plugin-delegate-large-file-reads-optional).
+Optional **coding-agent plugin** (`plugins/delegate/`, for Claude Code, Codex CLI, Gemini CLI and Cursor): when the agent goes to read a large file whole, the plugin hands the question to a cheap worker model through the proxy, and only the short answer (with `path:line` citations) enters context. Measure first with `plugins/delegate/scripts/measure_read_share.py`: on our own sessions such reads were only 0.2–0.3% of input cost. A platform team can store the worker's instructions and model on the proxy as a named preset (`TOKENLEAN_DELEGATE_PRESET`, header `X-Preset`). See [Client onboarding](docs/client-onboarding.md#coding-agent-plugin-delegate-large-file-reads-optional).
 
 **Gemini SDK** → `…/v1beta/models/{model}:generateContent`
 ```python
@@ -808,6 +808,7 @@ never gate the optimisations.
 | Native multi-protocol ingress + structural tool round-tripping | ✅ | ✅ |
 | **Context-budget compaction (G26)** — compact a long conversation before it overflows the model's context window | ✅ OSS engine, all thresholds + per-step switches in `config.yaml` (default off) | ✅ same engine, tuned per tenant from the portal's Groups tab — no config files, no redeploy |
 | **Tool-call eligibility engine** (allow/deny policy over the tools a model may invoke) | ✅ OSS | ✅ + **Tool Policy console** (edit the policy per tenant, dry-run it before saving, audited change trail) |
+| **Worker presets** for delegated calls — a caller sends `X-Preset: <name>` and gets the stored instructions, model and temperature | ✅ OSS engine, `delegation.presets` in `config.yaml` (default none) | ✅ + **presets console** in the Agents tab (per team, audited) + a **delegated-work summary** by agent and team (measured worker tokens and cost; an optional reference-model figure labelled as an estimate) |
 | Intent-orchestration **engine** (config-driven agent registry) | ✅ OSS | ✅ + **Agents console** (declare/govern agents from the portal) + routing-decision audit + ML intent classifier |
 | **Self-tuning learning loop** — auto-switches off optimisations that stop paying off per tenant | rule-**applying** engine (G24) ✅ | ✅ managed miner that **learns** the rules from your usage (with a safety denylist — cache/routing/safety are never skipped) |
 | **Cost by team** (chargeback / showback; figures are config-priced estimates) | team on every usage record; `/admin/usage-export` with team, user and cost | ✅ + group by team in the portal and operator console, chargeback CSV by team, user and day |

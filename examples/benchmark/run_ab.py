@@ -426,6 +426,17 @@ def reasoning_headroom_budget(model: str, max_tokens: int) -> int:
     return max(max_tokens, _REASONING_ANSWER_FLOOR + _REASONING_ALLOWANCE)
 
 
+def direct_litellm_model(spec: dict, env: dict) -> str:
+    """The direct arm's litellm model. ``AB_DIRECT_MODEL_PREFIX`` (unset by default) sends it
+    through a gateway that carries the same model under its own name, e.g. ``openrouter/openai``
+    turns ``gpt-4o-mini`` into ``openrouter/openai/gpt-4o-mini`` (key: OPENROUTER_API_KEY).
+    The proxy arm is routed the operator's way; pricing still uses ``spec["model"]``, so both
+    arms are priced as the same model. Recorded in the results as ``direct_route``."""
+    prefix = (env.get("AB_DIRECT_MODEL_PREFIX") or "").strip().strip("/")
+    model = spec["litellm"]
+    return f"{prefix}/{model}" if prefix else model
+
+
 def call_direct(litellm_model: str, messages: list, max_tokens: int, tools: list = None,
                 api_base: str = None, api_key: str = None) -> dict:
     import litellm
@@ -1225,6 +1236,7 @@ def main() -> int:
         # OpenAI-compatible gateways carry an explicit endpoint + key for the direct arm
         # (litellm openai/<model> route); native providers leave both None (key via env).
         direct_base = spec.get("api_base")
+        direct_model = direct_litellm_model(spec, env)
         direct_key = (env.get(spec["key_env"]) or env.get(f"LLM_KEY_{provider.upper()}")) if direct_base else None
         # Pass registry per workload:
         #   * cold   — originals only, G05 fully BYPASSED (x_no_cache): zero cache lookups AND
@@ -1306,7 +1318,7 @@ def main() -> int:
                         tools = item.get("tools") or []
                         tool_results = item.get("tool_results") or {}
                         a_billed = True
-                        a = run_episode(lambda m, t: call_direct(spec["litellm"], m, mt, tools=t,
+                        a = run_episode(lambda m, t: call_direct(direct_model, m, mt, tools=t,
                                         api_base=direct_base, api_key=direct_key),
                                         messages, tools, tool_results)
                         b = run_episode(lambda m, t: call_proxy(
@@ -1319,7 +1331,7 @@ def main() -> int:
                         a = direct_memo.get(memo_key)
                         a_billed = a is None          # only a real provider call costs money
                         if a is None:
-                            a = call_direct(spec["litellm"], messages, mt,
+                            a = call_direct(direct_model, messages, mt,
                                             api_base=direct_base, api_key=direct_key)
                             direct_memo[memo_key] = a
                         b = call_proxy(args.proxy_url, args.api_key, spec["model"], messages, mt,
@@ -1387,6 +1399,10 @@ def main() -> int:
         "dataset_sha256": meta_ds.get("dataset_sha256", ""),
         "build_source": meta_ds.get("build_source"),
         "providers_run": run_providers,
+        # The direct arm's route when AB_DIRECT_MODEL_PREFIX sent it through a gateway
+        # (e.g. OpenRouter); None means each provider was called directly.
+        "direct_route": (env.get("AB_DIRECT_MODEL_PREFIX") or "").strip().strip("/") or None,
+        "judge_model": (os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini") if args.judge else None),
         "providers_skipped": skipped,
         "spend_total_usd": round(spend.total(), 6),
         "stopped_at_cap": stopped_at_cap,

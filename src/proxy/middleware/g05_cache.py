@@ -491,6 +491,10 @@ _ANSWER_NEUTRAL_PARAMS = frozenset({
     # Prompt layout and compression, which preserve the answer by design, and the prompt
     # echo (attached after the cache).
     "x_prefix_profile", "x_compress_user", "x_preserve_content", "x_echo_prompt",
+    # #180 worker preset: applied at pipeline entry, before this cache runs, into the
+    # system message (in the key), the model and the temperature, which are classified
+    # on their own. The name adds nothing the resolved request does not already carry.
+    "x_preset",
 })
 
 

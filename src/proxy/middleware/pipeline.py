@@ -13,6 +13,7 @@ from providers import get_adapter
 from tenancy.resolver import apply_caller_identity, resolve_tenant
 from tenancy.config import TenantConfigLoader, deep_merge
 from tenancy.teams import apply_team_overlay, overlay_tag
+from tenancy.presets import apply_preset
 from tracing import otel
 from middleware.g01_compression import G01Compression
 from middleware.g02_template_registry import G02TemplateRegistry
@@ -281,6 +282,12 @@ class OptimisationPipeline:
             if _m and _m != ctx.model:
                 ctx.model = _m
                 ctx.routed_model = _m
+
+        # Worker preset (#180): X-Preset names stored instructions + model + temperature.
+        # After every overlay (so a tenant's or team's presets apply) and before the
+        # adapter, so G00, G30/G29, the G05 cache key and G06 all see the final request.
+        # No header → nothing changes. An unknown name raises PresetNotFoundError (400).
+        apply_preset(ctx)
 
         # ── Provider adapter (resolves once per request based on routed model) ─
         ctx.provider_adapter = get_adapter(

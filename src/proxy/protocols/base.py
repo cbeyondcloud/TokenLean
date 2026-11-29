@@ -62,7 +62,7 @@ CLIENT_PARAM_PREFIX = "x_"
 REQUEST_HEADER_PARAMS = frozenset({
     "x_complexity", "x_complexity_tier", "x_compress_user", "x_confidence_score", "x_dataset",
     "x_echo_prompt", "x_feature", "x_jit_retrieval", "x_json_output", "x_no_cache",
-    "x_prefix_profile", "x_preserve_content", "x_rag_collection", "x_rag_top_k", "x_route_to",
+    "x_prefix_profile", "x_preserve_content", "x_preset", "x_rag_collection", "x_rag_top_k", "x_route_to",
     "x_session_id",
     "x_step_inputs_hash", "x_step_name", "x_team", "x_template_id", "x_template_version",
     "x_workflow_id",

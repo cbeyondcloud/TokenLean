@@ -1725,3 +1725,43 @@ class TestAnAbortedRunDoesNotWipeTheCostLog:
         lines = log.read_text(encoding="utf-8").splitlines()
         assert lines == ['{"label": "first"}', '{"label": "second"}'], (
             "the lazy-truncate pattern must still truncate once real records start landing")
+
+
+# --- AB_DIRECT_MODEL_PREFIX: the direct arm through a gateway (2026-11-29) ---------------
+
+def test_the_direct_arm_calls_the_provider_by_default():
+    ab = _load("run_ab")
+    assert ab.direct_litellm_model(ab.PROVIDER_MODELS["openai"], {}) == "gpt-4o-mini"
+
+
+def test_a_prefix_sends_the_direct_arm_through_a_gateway():
+    ab = _load("run_ab")
+    spec = ab.PROVIDER_MODELS["openai"]
+    env = {"AB_DIRECT_MODEL_PREFIX": "openrouter/openai/"}
+    assert ab.direct_litellm_model(spec, env) == "openrouter/openai/gpt-4o-mini"
+    assert spec["model"] == "gpt-4o-mini"   # priced as the same model on both arms
+
+
+def test_the_run_records_the_direct_route():
+    src = (BENCH / "run_ab.py").read_text(encoding="utf-8")
+    assert '"direct_route":' in src and "direct_litellm_model(spec, env)" in src
+    assert src.count("call_direct(direct_model") == 2 and 'call_direct(spec["litellm"]' not in src
+
+
+# --- launchers keep the stack that is running (2026-11-29) ------------------------------
+
+def test_launchers_keep_the_commercial_stack():
+    """`up`/`build` with the base compose file alone replaced a commercial-stack proxy with
+    the OSS image, so the benchmark measured a different build than the one deployed. Both
+    launchers read the running proxy's compose files and pass the commercial override on."""
+    sh = (BENCH / "run.sh").read_text(encoding="utf-8")
+    ps = (BENCH / "run.ps1").read_text(encoding="utf-8")
+    for text, files in ((sh, '"${COMPOSE_FILES[@]}"'), (ps, "@ComposeFiles")):
+        assert "com.docker.compose.project.config_files" in text
+        assert "docker-compose.commercial.yml" in text
+        for verb in ("up", "build"):
+            calls = re.findall(r"docker compose (\S+) " + verb + r"\b", text)
+            assert calls and all(c == files for c in calls), (verb, calls)
+    # Windows PowerShell strips the inner quotes of a --format template on the way to docker.
+    assert "{{json .Config.Labels}}" in ps and "-f '{{index" not in ps
+

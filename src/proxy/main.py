@@ -74,6 +74,7 @@ import events
 from middleware import RequestContext, record_provider_call
 from middleware.g00_rate_limit import RateLimitExceeded, add_to_spend, counter_prefix
 from middleware.g06_routing import UnconfiguredModelError
+from tenancy.presets import PresetNotFoundError
 from middleware.g03_doc_pipeline import trigger_doc_ingestion
 # The SAME predicate G05 uses to refuse STORING an empty answer, reused here to refuse
 # SERVING one that is already stored. One definition, so the two sides cannot drift.
@@ -2386,6 +2387,25 @@ async def _serve_request_core(
                                 "model_prefixes (GET /v1/models)."),
                     "type": "invalid_request_error",
                     "code": "model_not_configured",
+                }
+            },
+        )
+    except PresetNotFoundError as exc:
+        # X-Preset named a preset this tenant and team do not have (#180). Refused before
+        # any provider call and never billed: running without the instructions the caller
+        # asked for would be a different request.
+        logger.info("[%s] refused unknown preset %r", request_id, exc.name)
+        langfuse_tracing.finish_trace(ctx, None)
+        _record_outcome(ctx, _request_start, "400")
+        return JSONResponse(
+            status_code=400,
+            content={
+                "error": {
+                    "message": (f"Preset '{exc.name}' is not configured for this tenant or "
+                                "team. Remove the X-Preset header or add the preset under "
+                                "delegation.presets."),
+                    "type": "invalid_request_error",
+                    "code": "preset_not_found",
                 }
             },
         )

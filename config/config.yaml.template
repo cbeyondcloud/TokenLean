@@ -1299,6 +1299,8 @@ groups:
     # -- ds18-03 in all three repeats -- while saving 49% of reasoning tokens. A budget
     # instruction that can cost a required fact is not a saving (quality wins). If you
     # re-word these, keep "do not skip a step the correct answer requires".
+    # Added only when the routed model reasons: a chat model has no reasoning to bound,
+    # and there the sentence only cost input tokens and drew out longer answers.
     reasoning_suppression_prompts:
       low: '[BUDGET] Give the final answer directly, without narrating your reasoning. The answer itself must still be complete.'
       medium: '[BUDGET] Reason concisely. Do not skip any step a correct answer requires; give the final answer once.'
@@ -1893,6 +1895,23 @@ orchestration:
     #                                  # portal are called without a key.
     #   max_tokens: 1024              # optional: per-agent output budget (governance)
     #   timeout_seconds: 60           # optional: dispatch timeout before fallback
+
+# ── Delegation — worker presets (#180) ───────────────────────────────────────
+# A caller sends `X-Preset: <name>`; the proxy prepends the preset's instructions as a system
+# message and uses its model (and temperature, when set). No header → nothing changes. An
+# unknown name → 400 preset_not_found. A tenant's list (portal, [Enterprise]) REPLACES this one.
+delegation:
+  presets: []                        # [] = none. Example entry:
+    # - name: bulk-reader              # 1-64 of letters, digits, . _ -
+    #   team: platform                 # optional: only callers on this team; a team match wins
+    #                                  # over a preset with no team
+    #   model: gpt-4o-mini             # must be a model this proxy serves
+    #   temperature: 0.2               # optional, 0-2
+    #   instructions: |                # required, up to 8,000 characters
+    #     Answer the question from the files below. Cite path:line for every claim.
+  reference_model: ""                # [Enterprise] summary only: price the worker's input at this
+                                     # model to show an ESTIMATED counterfactual. "" = not shown.
+                                     # Display only; never billed.
 
 # ── Observability — operator-only diagnostics ────────────────────────────────
 # OPERATOR-ONLY on purpose: these are NOT tenant-facing portal knobs. They govern what a

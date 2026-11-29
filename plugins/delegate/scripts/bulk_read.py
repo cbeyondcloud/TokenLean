@@ -13,6 +13,10 @@ Environment:
   TOKENLEAN_DELEGATE_MODEL                 worker model (default gpt-4o-mini)
   TOKENLEAN_DELEGATE_TIMEOUT               seconds (default 120)
   TOKENLEAN_DELEGATE_RUN_ID                optional run id for attribution
+  TOKENLEAN_DELEGATE_PRESET                optional: a worker preset stored on the proxy
+                                           (X-Preset). The proxy then supplies the
+                                           instructions, model and temperature. Unset =
+                                           the built-in instructions below
 
 Exit codes: 0 answered; 2 bad input; 3 the worker call failed (read the files directly).
 """
@@ -49,6 +53,10 @@ class DelegateError(Exception):
     """A failure the calling agent can act on; the message says what to do next."""
 
 
+class PresetNotFound(DelegateError):
+    """The proxy has no preset by the name in TOKENLEAN_DELEGATE_PRESET."""
+
+
 def build_corpus(paths: List[str]) -> Tuple[str, List[str]]:
     """The files as one line-numbered block, and the paths that could not be included."""
     blocks, skipped = [], []
@@ -71,16 +79,22 @@ def build_corpus(paths: List[str]) -> Tuple[str, List[str]]:
     return "\n\n".join(blocks), skipped
 
 
-def build_request(question: str, corpus: str, env: Mapping[str, str]) -> Tuple[dict, dict]:
-    body = {
-        "model": env.get("TOKENLEAN_DELEGATE_MODEL") or DEFAULT_MODEL,
-        "temperature": TEMPERATURE,
-        "stream": False,
-        "messages": [
-            {"role": "system", "content": INSTRUCTIONS},
-            {"role": "user", "content": f"Question: {question}\n\n{corpus}"},
-        ],
-    }
+def build_request(question: str, corpus: str, env: Mapping[str, str],
+                  use_preset: bool = True) -> Tuple[dict, dict]:
+    preset = (env.get("TOKENLEAN_DELEGATE_PRESET") or "").strip() if use_preset else ""
+    user = {"role": "user", "content": f"Question: {question}\n\n{corpus}"}
+    if preset:
+        # The proxy adds the preset's instructions and sets its model (and temperature,
+        # when the preset has one); the model sent here is replaced.
+        body = {"model": env.get("TOKENLEAN_DELEGATE_MODEL") or DEFAULT_MODEL,
+                "stream": False, "messages": [user]}
+    else:
+        body = {
+            "model": env.get("TOKENLEAN_DELEGATE_MODEL") or DEFAULT_MODEL,
+            "temperature": TEMPERATURE,
+            "stream": False,
+            "messages": [{"role": "system", "content": INSTRUCTIONS}, user],
+        }
     headers = {
         "Content-Type": "application/json",
         "X-Agentic-Agent": "bulk-reader",
@@ -95,6 +109,8 @@ def build_request(question: str, corpus: str, env: Mapping[str, str]) -> Tuple[d
     run_id = env.get("TOKENLEAN_DELEGATE_RUN_ID")
     if run_id:
         headers["X-Agentic-Run-Id"] = run_id
+    if preset:
+        headers["X-Preset"] = preset
     return body, headers
 
 
@@ -132,7 +148,10 @@ def _post(req: urllib.request.Request, timeout: float) -> Tuple[dict, object]:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
             return payload, resp.headers.get("x-tokenlean-cost-usd")
     except urllib.error.HTTPError as exc:
-        raise DelegateError(_explain(exc.code, exc.read().decode("utf-8", errors="replace"))) from None
+        text = exc.read().decode("utf-8", errors="replace")
+        if exc.code == 400 and "preset_not_found" in text:
+            raise PresetNotFound("The proxy has no preset by that name.") from None
+        raise DelegateError(_explain(exc.code, text)) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
         raise DelegateError(f"The proxy could not be reached ({getattr(exc, 'reason', exc)}).") from None
     except ValueError:
@@ -165,7 +184,19 @@ def ask(question: str, corpus: str, env: Mapping[str, str] = os.environ) -> dict
     for attempt in range(1, EMPTY_ANSWER_ATTEMPTS + 1):
         req = urllib.request.Request(f"{base}/v1/chat/completions", data=data, headers=headers,
                                      method="POST")
-        payload, cost_header = _post(req, timeout)
+        try:
+            payload, cost_header = _post(req, timeout)
+        except PresetNotFound:
+            # Refused before any provider call, so nothing was paid: fall back to the
+            # built-in instructions once, for this and any later attempt.
+            print(f"[delegate] preset {headers.get('X-Preset')!r} is not on the proxy; "
+                  "using the built-in instructions", file=sys.stderr)
+            body, headers = build_request(question, corpus, env, use_preset=False)
+            headers["Authorization"] = f"Bearer {key}"
+            data = json.dumps(body).encode("utf-8")
+            req = urllib.request.Request(f"{base}/v1/chat/completions", data=data,
+                                         headers=headers, method="POST")
+            payload, cost_header = _post(req, timeout)
         choice = (payload.get("choices") or [{}])[0]
         answer = ((choice.get("message") or {}).get("content") or "").strip()
         if choice.get("finish_reason") == "content_filter":

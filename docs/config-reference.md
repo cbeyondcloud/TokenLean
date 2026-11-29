@@ -44,6 +44,7 @@ enforced, the usage tags recorded, and `key_store.backend: postgres`, so it need
 | `retention` | Optional periodic purge of aged `audit_events` / `usage_events` / expired `cache_l2` (default OFF) |
 | `groups` | Per-group enable/disable + tuning parameters |
 | `savings` | Token-savings **estimate** tuning (reporting only — never billed) |
+| `delegation` | Worker presets a caller names with `X-Preset` (see [delegation](#delegation--worker-presets-for-delegated-calls--engine-oss-console-enterprise)) |
 | `observability` | Operator-only diagnostics — what a response may disclose about the proxy's own internals |
 | `tracing` | OpenTelemetry spans: export, sampling, `X-Trace-ID`, joining a caller's W3C `traceparent` |
 
@@ -1184,7 +1185,7 @@ request itself, and exports it as `token_opt_reasoning_mode_total{mode}`: `off_h
 | `enabled` | `true` | Enable reasoning budget injection |
 | `default_effort` | `medium` | `off` \| `low` \| `medium` \| `high` — validate per workload. Only consulted when neither the request nor G25 set an effort. The platform's value is capped at the provider's own default, as G25 caps its choice: Anthropic requests get no thinking (it is opt-in there), and the o-series never goes above `medium`. Raise a provider's default with `providers[].default_reasoning_effort`. A value the tenant set in the portal, or in the operator's `tenants.<id>` block, is used as it is. |
 | `effort_map.<tier>` | see template | Per-provider budgets. The `off` row is intentionally empty — `off` is the *absence* of a budget. **Quote the key** (`'off'`): bare `off` is the boolean `false` in YAML. |
-| `reasoning_suppression_prompts.<tier>` | low/medium set | Prompt text appended for that tier. No `off` entry: with reasoning already off there is nothing to suppress, so paying input tokens for it would be waste. **These bound verbosity, never completeness** — the pre-2026-09-08 medium text ("One brief step max, then final answer") dropped the named subject of the question on 4 of 30 graded DS18 requests while saving 49% of reasoning tokens. If you re-word them, keep "do not skip a step the correct answer requires". |
+| `reasoning_suppression_prompts.<tier>` | low/medium set | Prompt text appended for that tier, only when the routed model reasons (on any other model there is no reasoning to bound, so the text would only add input tokens). No `off` entry: with reasoning already off there is nothing to suppress, so paying input tokens for it would be waste. **These bound verbosity, never completeness** — the pre-2026-09-08 medium text ("One brief step max, then final answer") dropped the named subject of the question on 4 of 30 graded DS18 requests while saving 49% of reasoning tokens. If you re-word them, keep "do not skip a step the correct answer requires". |
 
 An **unrecognised** tier now emits no reasoning parameter at all. Previously it fell through
 to a 1024-token Anthropic thinking budget, so a config typo silently turned reasoning **on**.
@@ -1699,6 +1700,25 @@ response-side groups + billing). Per-tenant override `tenants.<id>.orchestration
 
 The managed registry console (declare/govern agents in the portal), routing-decision audit, and a
 managed ML intent classifier are the **[Enterprise]** layer — <https://tokenlean.cbeyond.cloud/>.
+
+### delegation  *(worker presets for delegated calls — engine OSS, console [Enterprise])*
+
+A caller sends `X-Preset: <name>`; the proxy prepends that preset's instructions as a `system`
+message (also counted in the savings baseline) and uses its model and, when set, its temperature.
+Resolved once at pipeline entry, after the tenant, team and operator overlays and before rate
+limiting, guardrails, caching and routing, so every stage sees the final request. No header →
+byte-identical. Lookup: a preset for the caller's authenticated team, then one with no team. An
+unknown name → **400 `preset_not_found`**, never a request without the instructions. A tenant's
+`presets` list **replaces** the global one. Edits reach every instance within the 60s tenant-config
+cache.
+
+| Parameter | Default | Description |
+|---|---|---|
+| `delegation.presets` | `[]` | List of `{name, team?, model, temperature?, instructions}`. `name`: 1-64 letters, digits, `.`, `_`, `-`. `model`: a model this proxy serves (otherwise the usual `model_not_configured` 400). `temperature`: 0-2. `instructions`: required, ≤ 8,000 characters. Invalid entries are skipped with a WARNING; at most 50 are read |
+| `delegation.reference_model` | `""` | **[Enterprise]** delegation summary only: prices the worker's input tokens at this model to show an **estimated** counterfactual beside the measured worker cost. Display only, never billed; `""` hides it |
+
+The request also carries usage tag `preset=<name>`. The presets console, its audit trail and the
+delegation summary are **[Enterprise]** — <https://tokenlean.cbeyond.cloud/>.
 
 ### learning  *(F1 agentic learning loop — [Enterprise] managed)*
 
