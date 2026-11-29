@@ -210,6 +210,8 @@ GEMINI.md
 
 # ─── Skills / AI assistant files ─────────────────────────────────────────────
 skills/
+# The Claude Code plugins under plugins/ are public (Apache-2.0); their skills ship.
+!plugins/**/skills/
 .claude/
 
 # ─── Commercial / release tooling (private — not published) ──────────────────

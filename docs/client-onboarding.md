@@ -82,7 +82,7 @@ Claude Code appends `/v1/messages` itself, so configure it with environment vari
 and **no** `/v1` suffix on the base URL (persist them in `~/.claude/settings.json`
 under `"env"`, or export them for a one-off session):
 ```bash
-export ANTHROPIC_BASE_URL="$PROXY_ENDPOINT"    # e.g. http://localhost:8000 — no /v1
+export ANTHROPIC_BASE_URL="$PROXY_ENDPOINT"    # e.g. http://localhost:4000 — no /v1
 export ANTHROPIC_AUTH_TOKEN="$PROXY_API_KEY"   # Bearer; or ANTHROPIC_API_KEY → x-api-key
 claude
 ```
@@ -93,6 +93,54 @@ Two operational notes:
 - Claude Code sends real Anthropic model ids (`claude-…`), so the tenant's config needs
   an Anthropic provider whose `model_prefixes` cover `claude-` (or pin `ANTHROPIC_MODEL`
   to a model the proxy routes).
+
+#### Coding-agent plugin: delegate large-file reads (optional)
+The `delegate` plugin in this repo works with Claude Code, Codex CLI, Gemini CLI and
+Cursor. It stops the agent reading a large file whole (over 350 lines by default) and
+has a cheap worker model answer the question about it instead, through the proxy. Only
+the short answer, which cites `path:line`, enters the main model's context. The worker
+can be any model the proxy routes; the agent's own model is unaffected.
+
+Measure first: the saving is a share of what your sessions spend on such reads. On our
+own sessions that share was 0.2–0.3% of input cost, because most reads were already
+partial. Yours may differ:
+```bash
+python plugins/delegate/scripts/measure_read_share.py   # reads ~/.claude/projects locally; prints counts only
+```
+To install it:
+```bash
+# Claude Code
+claude plugin marketplace add cbeyondcloud/TokenLean
+claude plugin install delegate@tokenlean
+# or, for one session only: claude --plugin-dir ./plugins/delegate
+
+# Codex CLI: install plugins/delegate as a Codex plugin (it ships .codex-plugin/plugin.json),
+# or paste the printed entry into ~/.codex/hooks.json (or a trusted project's .codex/hooks.json)
+python plugins/delegate/scripts/check_read.py --print-config codex
+
+# Gemini CLI: paste into ~/.gemini/settings.json or the project's .gemini/settings.json
+python plugins/delegate/scripts/check_read.py --print-config gemini
+
+# Cursor: paste into ~/.cursor/hooks.json or the project's .cursor/hooks.json
+python plugins/delegate/scripts/check_read.py --print-config cursor
+```
+`--print-config` writes nothing: it prints the hook entry with the absolute paths of your
+Python and of this clone filled in, so keep the clone where it is. Codex has no separate
+file-read tool, so there only whole-file shell reads (`cat`, `type`, `Get-Content`) are
+caught. Codex asks you to trust a new hook with `/hooks` before it runs.
+
+Claude Code reuses `ANTHROPIC_BASE_URL` / `ANTHROPIC_AUTH_TOKEN` from above. For the other
+agents, or to send the worker call to a different proxy or key, set `TOKENLEAN_BASE_URL`
+(no `/v1`) and `TOKENLEAN_API_KEY` in the environment the agent runs in.
+With neither configured, or `TOKENLEAN_DELEGATE=off`, the hook allows every read.
+Other settings: `TOKENLEAN_DELEGATE_MODEL` (default `gpt-4o-mini`),
+`TOKENLEAN_DELEGATE_MIN_LINES` (default 350).
+
+Each worker call is an ordinary proxy request, so redaction and injection checks, the
+tenant's own provider key and billing apply. It is tagged `X-Agentic-Agent: bulk-reader`
+in usage, and it sends `X-Preserve-Content: true` so the proxy's compressors do not
+rewrite the files (see `docs/config-reference.md`). Editing still needs the exact text:
+the hook's message tells Claude to read a range with `offset` and `limit` instead.
 
 ### Gemini (native `generateContent`)
 Point the Google GenAI SDK's base URL at the proxy; the proxy exposes
@@ -137,7 +185,7 @@ model_provider = "tokenlean"
 
 [model_providers.tokenlean]
 name = "TokenLean"
-base_url = "http://localhost:8000/v1"
+base_url = "http://localhost:4000/v1"
 wire_api = "responses"
 env_key = "TOKENLEAN_API_KEY"    # the environment variable holding your proxy key
 ```

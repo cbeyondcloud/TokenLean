@@ -253,9 +253,10 @@ client = anthropic.Anthropic(
 
 **Claude Code** (CLI) → two env vars (it appends `/v1/messages` itself, so **no** `/v1` suffix):
 ```bash
-export ANTHROPIC_BASE_URL="$PROXY_ENDPOINT"     # e.g. http://localhost:8000 — no /v1
+export ANTHROPIC_BASE_URL="$PROXY_ENDPOINT"     # e.g. http://localhost:4000 — no /v1
 export ANTHROPIC_AUTH_TOKEN="$PROXY_API_KEY"    # sent as Bearer (or ANTHROPIC_API_KEY → x-api-key)
 ```
+Optional **coding-agent plugin** (`plugins/delegate/`, for Claude Code, Codex CLI, Gemini CLI and Cursor): when the agent goes to read a large file whole, the plugin hands the question to a cheap worker model through the proxy, and only the short answer (with `path:line` citations) enters context. Measure first with `plugins/delegate/scripts/measure_read_share.py`: on our own sessions such reads were only 0.2–0.3% of input cost. See [Client onboarding](docs/client-onboarding.md#coding-agent-plugin-delegate-large-file-reads-optional).
 
 **Gemini SDK** → `…/v1beta/models/{model}:generateContent`
 ```python

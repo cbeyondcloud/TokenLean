@@ -314,6 +314,8 @@ class G01Compression:
         cfg = ctx.config.get("groups", {}).get("G1_compression", {})
         if not cfg.get("enabled", False):
             return ctx
+        if ctx.content_preserved:  # X-Preserve-Content: the caller needs its text verbatim
+            return ctx
 
         min_tokens: int = cfg.get("min_tokens_to_compress", 200)
         sidecar_url: str = cfg.get("sidecar_url", ctx.config.get("services", {}).get("llmlingua_url", "http://llmlingua-svc:8080/compress"))

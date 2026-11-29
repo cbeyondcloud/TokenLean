@@ -1001,6 +1001,63 @@ _MARKED = [{"role": "system", "content": [{"type": "text", "text": "Rules.", "ca
 
 
 @pytest.mark.asyncio
+class TestRepairRouting:
+    """The repair re-ask goes where the served call went: the provider entry that owns the
+    model, that provider's key and its adapter's routing (backlog #189). It used to call
+    litellm with the bare model name and pick the key by substring."""
+
+    _PROVIDERS = [
+        {"name": "openai", "model_prefixes": ["gpt"]},
+        {"name": "openrouter", "adapter": "generic", "litellm_prefix": "openrouter",
+         "model_prefixes": ["openrouter/"]},
+        {"name": "opencode", "adapter": "generic", "openai_compatible": True,
+         "api_base": "https://zen.example.test/v1", "route_prefix": "opencode/",
+         "model_prefixes": ["opencode/"]},
+    ]
+
+    async def _repair_call(self, make_ctx, monkeypatch, model, providers=None):
+        from middleware.g11_output_format import _reask
+
+        async def _key(provider, *args, **kwargs):
+            return f"key-{provider}"
+
+        monkeypatch.setattr("providers.key_resolver.resolve_provider_key", _key)
+        ctx = make_ctx(messages=[{"role": "user", "content": "Give me JSON."}], model=model,
+                       config={"providers": providers or self._PROVIDERS})
+        with patch("litellm.acompletion", new_callable=AsyncMock) as call:
+            call.return_value = {"choices": [{"message": {"content": '{"a": 1}'}}]}
+            assert await _reask(ctx, "not json", None, 50) == '{"a": 1}'
+        return call.await_args.kwargs
+
+    async def test_the_key_is_the_owning_provider_s_not_a_substring_match(
+            self, make_ctx, monkeypatch):
+        sent = await self._repair_call(make_ctx, monkeypatch, "openrouter/openai/gpt-oss:free")
+        assert sent["model"] == "openrouter/openai/gpt-oss:free"
+        assert sent["api_key"] == "key-openrouter"
+
+    async def test_an_openai_compatible_endpoint_gets_its_base_url(self, make_ctx, monkeypatch):
+        sent = await self._repair_call(make_ctx, monkeypatch, "opencode/kimi")
+        assert sent["model"] == "kimi"
+        assert sent["base_url"] == "https://zen.example.test/v1"
+        assert sent["custom_llm_provider"] == "openai"
+        assert sent["api_key"] == "key-opencode"
+
+    async def test_a_provider_entry_s_litellm_prefix_is_applied(self, make_ctx, monkeypatch):
+        providers = [{"name": "openai", "model_prefixes": ["gpt"],
+                      "litellm_prefix": "openrouter/openai"}]
+        sent = await self._repair_call(make_ctx, monkeypatch, "gpt-4o-mini", providers)
+        assert sent["model"] == "openrouter/openai/gpt-4o-mini"
+        assert sent["api_key"] == "key-openai"
+
+    async def test_a_plain_model_is_called_as_before(self, make_ctx, monkeypatch):
+        sent = await self._repair_call(make_ctx, monkeypatch, "gpt-4o")
+        assert sent["model"] == "gpt-4o"
+        assert sent["api_key"] == "key-openai"
+        assert sent["max_tokens"] == 50
+        assert "base_url" not in sent
+
+
+@pytest.mark.asyncio
 class TestRepairCacheMarkers:
     """The repair re-ask resends the conversation to the served model. Its prompt-cache
     markers go along only when that provider caches by marker: anywhere else litellm

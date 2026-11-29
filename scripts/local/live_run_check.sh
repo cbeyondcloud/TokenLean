@@ -69,7 +69,7 @@ declare -A FALLBACK_MODEL=(
   [deepseek]=deepseek-chat        [xai]=grok-3-mini
   [cohere]=command-r7b-12-2024    [groq]=groq/llama-3.1-8b-instant
   [bedrock]=bedrock/amazon.nova-micro-v1:0
-  [openrouter]=openrouter/openai/gpt-oss-120b:free  [opencode]=opencode/mimo-v2.5
+  [openrouter]=openrouter/nvidia/nemotron-3.5-lightning:free  [opencode]=opencode/mimo-v2.5
 )
 ALL="openai anthropic gemini mistral deepseek xai cohere groq bedrock openrouter opencode"
 

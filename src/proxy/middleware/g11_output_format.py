@@ -557,27 +557,39 @@ async def _reask(ctx: RequestContext, answer: str, schema: Optional[Dict[str, An
 
     Returns the repaired answer text, or None on any error (the caller then falls back
     to flag/block — never loops). Injectable: tests monkeypatch this to avoid a live call.
-    BYOK: resolves the tenant's provider key when it can, else lets litellm use its env."""
+    BYOK: resolves the tenant's provider key when it can, else lets litellm use its env.
+
+    Routed and keyed like the served call: the provider entry that owns the model (prefix
+    match, as ``providers.get_provider_entry``), that provider's key, and its adapter's
+    ``build_call``. A bare ``acompletion(model=...)`` skipped all three, so on Azure, an
+    OpenAI-compatible endpoint or a prefixed provider the re-ask went to the wrong place,
+    and a model such as ``openrouter/openai/...`` was sent another provider's key."""
     try:
         import litellm
     except Exception:
         return None
+    from providers import get_adapter, get_provider_entry, outgoing_messages_for
     model = getattr(ctx, "routed_model", None) or ctx.model
+    providers_cfg = (getattr(ctx, "config", None) or {}).get("providers") or []
+    if not providers_cfg:
+        try:
+            from config_loader import get_providers
+            providers_cfg = get_providers() or []
+        except Exception:
+            providers_cfg = []
+    entry = get_provider_entry(model, providers_cfg) or {}
+    adapter = get_adapter(model, providers_cfg)
     provider_key = None
     try:
-        from config_loader import get_provider_model_prefixes
         from providers.key_resolver import resolve_provider_key
-        for fragment, prov in (get_provider_model_prefixes() or {}).items():
-            if fragment in str(model).lower():
-                provider_key = await resolve_provider_key(prov, getattr(ctx, "tenant_id", "default"), ctx)
-                break
+        provider_key = await resolve_provider_key(
+            entry.get("name") or adapter.name, getattr(ctx, "tenant_id", "default"), ctx)
     except Exception:
         provider_key = None
 
     schema_hint = json.dumps(schema) if schema else "a single valid JSON object"
     # Prompt-cache markers go along only to a provider that caches by marker (the served
     # one's adapter; none known means none sent), as on every provider call.
-    from providers import outgoing_messages_for
     conversation = outgoing_messages_for(getattr(ctx, "provider_adapter", None), ctx.messages)
     repair_messages = list(conversation) + [
         {"role": "assistant", "content": answer},
@@ -586,9 +598,7 @@ async def _reask(ctx: RequestContext, answer: str, schema: Optional[Dict[str, An
             "with ONLY valid JSON — no prose, no markdown fences — conforming to: " + schema_hint
         )},
     ]
-    kwargs: Dict[str, Any] = {}
-    if provider_key:
-        kwargs["api_key"] = provider_key
+    call_model, kwargs = adapter.build_call(model, entry, provider_key)
     rf = ctx.params.get("response_format")
     if isinstance(rf, dict):
         kwargs["response_format"] = rf
@@ -596,7 +606,7 @@ async def _reask(ctx: RequestContext, answer: str, schema: Optional[Dict[str, An
         kwargs["max_tokens"] = max_tokens
     try:
         from providers.resilience import request_timeout_for
-        resp = await litellm.acompletion(model=model, messages=repair_messages, **kwargs,
+        resp = await litellm.acompletion(model=call_model, messages=repair_messages, **kwargs,
                                          timeout=request_timeout_for(ctx.config, model))
         # Paid on top of the served call, whose usage the repaired answer keeps: a side call.
         from middleware import record_provider_call

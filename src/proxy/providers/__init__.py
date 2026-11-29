@@ -871,9 +871,13 @@ def get_adapter(model: str, providers_config: List[Dict]) -> ProviderAdapter:
 def _adapter_for_entry(entry: Dict) -> ProviderAdapter:
     """Build the adapter for a matched providers[] entry.
 
-    A registered adapter class wins; otherwise (``adapter: generic`` / ``openai_compatible``
-    / a configured provider with no dedicated adapter class) the config-driven
-    GenericLiteLLMAdapter is used — this is the config-only extension path.
+    ``adapter: generic`` or ``openai_compatible`` selects the config-driven
+    GenericLiteLLMAdapter even when a class is registered under the entry's name, so
+    either flag on a first-class provider drops that provider's own behaviour (its cache
+    policy, reasoning mapping, usage parsing). Without them a registered adapter class is
+    used, and a provider with none gets the generic adapter: the config-only extension
+    path. To send a first-class provider's models elsewhere and keep its adapter, set
+    ``litellm_prefix`` on the entry instead.
     """
     name = entry.get("name", "")
     if (

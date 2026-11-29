@@ -316,6 +316,14 @@ class RequestContext:
         basis as baseline_tokens, so B1's y is apples-to-apples with x."""
         return count_request_tokens(self.messages, self.model, self.params.get("tools"))
 
+    @property
+    def content_preserved(self) -> bool:
+        """The caller asked (``X-Preserve-Content: true``) for its messages to reach the
+        model verbatim: the content-rewriting compressors (G01, G19 request side) leave
+        them alone. Only the caller's own request is affected, and only its savings: trust
+        and safety (G29-G32) still run in full. Absent, every request is byte-identical."""
+        return str(self.params.get("x_preserve_content", "")).strip().lower() in ("true", "1", "yes")
+
     @classmethod
     def create(
         cls,

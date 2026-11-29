@@ -59,6 +59,11 @@ class G19Headroom:
         if not cfg.get("request_side_enabled", True):
             return ctx
 
+        if ctx.content_preserved:
+            # The caller needs its content verbatim (e.g. a line-numbered file corpus sent
+            # to a worker model: the text strategy joins lines and drops repeated sentences).
+            return ctx
+
         tokens_before = ctx.current_token_count
         min_length = cfg.get("min_length_to_compress", 50)
         strategies = cfg.get("compression_strategies", {})
