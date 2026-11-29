@@ -35,5 +35,6 @@ Use `python3` if `python` is not on the PATH.
 ## If it fails
 
 The script prints the reason on stderr and exits non-zero (file too large for the worker,
-proxy unreachable, quota, or a guardrail blocked the request). Do not retry in a loop: read
+proxy unreachable, quota, a guardrail blocked the request, or the worker returned an empty answer
+twice: the script already asks once more after an empty one). Do not retry in a loop: read
 the files directly in ranges with `offset` and `limit`.

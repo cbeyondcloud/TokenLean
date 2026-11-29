@@ -26,7 +26,7 @@ import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import List, Mapping, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 from _common import SKIP_SUFFIXES, endpoint
 
@@ -88,8 +88,8 @@ def build_request(question: str, corpus: str, env: Mapping[str, str]) -> Tuple[d
         # A file that changed by one line must never be answered from a cached reply to
         # the old one: the semantic cache would see the two requests as the same.
         "X-No-Cache": "true",
-        # The proxy's compressors must not rewrite the corpus: G19's text strategy joins
-        # lines and drops repeated sentences, which breaks line citations.
+        # The proxy's compressors must not rewrite the corpus: G19's text strategy drops a
+        # sentence repeated on a line and G1 rewrites prose, either of which breaks citations.
         "X-Preserve-Content": "true",
     }
     run_id = env.get("TOKENLEAN_DELEGATE_RUN_ID")
@@ -111,49 +111,79 @@ def _explain(status: int, text: str) -> str:
     return f"The proxy returned HTTP {status}: {text[:300].strip()}"
 
 
-def ask(question: str, corpus: str, env: Mapping[str, str] = os.environ) -> dict:
-    """Send one worker request; return {answer, model, prompt_tokens, completion_tokens, cost_usd}."""
-    where = endpoint(env)
-    if where is None:
-        raise DelegateError("Delegation is not configured (no proxy URL and key, or TOKENLEAN_DELEGATE=off).")
-    base, key = where
-    body, headers = build_request(question, corpus, env)
-    headers["Authorization"] = f"Bearer {key}"
-    req = urllib.request.Request(f"{base}/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
-                                 headers=headers, method="POST")
-    try:
-        timeout = float(env.get("TOKENLEAN_DELEGATE_TIMEOUT") or 120)
-    except ValueError:
-        timeout = 120.0
+# An empty answer is sent once more before the agent is told to read the files itself. A
+# reasoning model can spend its whole reply thinking and return no text: seen on a free
+# worker on 2026-11-29 (all 419 output tokens were reasoning), while the same request
+# answered on the next try. Only an empty answer is retried: an HTTP error or a guardrail
+# block would fail the same way again.
+EMPTY_ANSWER_ATTEMPTS = 2
+
+
+def _add(total, value):
+    """Sum token or cost figures, keeping None when no attempt reported one."""
+    if value is None:
+        return total
+    return value if total is None else total + value
+
+
+def _post(req: urllib.request.Request, timeout: float) -> Tuple[dict, object]:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="replace"))
-            cost_header = resp.headers.get("x-tokenlean-cost-usd")
+            return payload, resp.headers.get("x-tokenlean-cost-usd")
     except urllib.error.HTTPError as exc:
         raise DelegateError(_explain(exc.code, exc.read().decode("utf-8", errors="replace"))) from None
     except (urllib.error.URLError, socket.timeout, TimeoutError) as exc:
         raise DelegateError(f"The proxy could not be reached ({getattr(exc, 'reason', exc)}).") from None
     except ValueError:
         raise DelegateError("The proxy returned a reply that is not JSON.") from None
-    choice = (payload.get("choices") or [{}])[0]
-    answer = ((choice.get("message") or {}).get("content") or "").strip()
-    if choice.get("finish_reason") == "content_filter":
-        raise DelegateError("A guardrail blocked the request (the files or the question tripped a content policy).")
-    if not answer:
-        raise DelegateError("The worker returned an empty answer.")
-    usage = payload.get("usage") or {}
+
+
+def _cost(payload: dict, cost_header) -> Optional[float]:
     cost = cost_header if cost_header is not None else (payload.get("_token_opt") or {}).get("cost_actual_usd")
     try:
-        cost = float(cost) if cost is not None else None
+        return float(cost) if cost is not None else None
     except (TypeError, ValueError):
-        cost = None
-    return {
-        "answer": answer,
-        "model": payload.get("model") or body["model"],
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        "cost_usd": cost,
-    }
+        return None
+
+
+def ask(question: str, corpus: str, env: Mapping[str, str] = os.environ) -> dict:
+    """Ask the worker; return {answer, model, prompt_tokens, completion_tokens, cost_usd,
+    attempts}. Tokens and cost are summed over every attempt: an empty answer is paid for."""
+    where = endpoint(env)
+    if where is None:
+        raise DelegateError("Delegation is not configured (no proxy URL and key, or TOKENLEAN_DELEGATE=off).")
+    base, key = where
+    body, headers = build_request(question, corpus, env)
+    headers["Authorization"] = f"Bearer {key}"
+    data = json.dumps(body).encode("utf-8")
+    try:
+        timeout = float(env.get("TOKENLEAN_DELEGATE_TIMEOUT") or 120)
+    except ValueError:
+        timeout = 120.0
+    prompt_tokens = completion_tokens = cost = None
+    for attempt in range(1, EMPTY_ANSWER_ATTEMPTS + 1):
+        req = urllib.request.Request(f"{base}/v1/chat/completions", data=data, headers=headers,
+                                     method="POST")
+        payload, cost_header = _post(req, timeout)
+        choice = (payload.get("choices") or [{}])[0]
+        answer = ((choice.get("message") or {}).get("content") or "").strip()
+        if choice.get("finish_reason") == "content_filter":
+            raise DelegateError("A guardrail blocked the request (the files or the question tripped a content policy).")
+        usage = payload.get("usage") or {}
+        prompt_tokens = _add(prompt_tokens, usage.get("prompt_tokens"))
+        completion_tokens = _add(completion_tokens, usage.get("completion_tokens"))
+        cost = _add(cost, _cost(payload, cost_header))
+        if answer:
+            return {
+                "answer": answer,
+                "model": payload.get("model") or body["model"],
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "cost_usd": cost,
+                "attempts": attempt,
+            }
+    raise DelegateError(f"The worker returned an empty answer {EMPTY_ANSWER_ATTEMPTS} times.")
 
 
 def main(argv=None) -> int:
@@ -175,7 +205,8 @@ def main(argv=None) -> int:
     print(res["answer"])
     cost = "n/a" if res["cost_usd"] is None else f"${res['cost_usd']:.6f}"
     kept = max(0, (len(corpus) - len(res["answer"])) // 4)
-    print(f"[delegate] worker={res['model']} prompt_tokens={res['prompt_tokens']} "
+    retried = f" attempts={res['attempts']}" if res.get("attempts", 1) > 1 else ""
+    print(f"[delegate] worker={res['model']}{retried} prompt_tokens={res['prompt_tokens']} "
           f"completion_tokens={res['completion_tokens']} worker_cost={cost} "
           f"kept_out_of_context~{kept} tokens (chars/4 estimate)", file=sys.stderr)
     return 0

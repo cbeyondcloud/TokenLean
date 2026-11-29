@@ -99,6 +99,10 @@ rate_limit:
     enabled: false
     exempt_tenants: [admin, default]
     warn_pcts: [80, 90]
+    # Enterprise: how often the managed service checks trials for warnings that are due
+    # while the tenant is not calling (a trial whose days run out). Same events and
+    # send-once keys as on a request. 0 = only on requests. Operator-only.
+    sweep_interval_seconds: 3600
 # Teams under a tenant (optional). A proxy key bound to a team at issuance
 # (issue-key.sh --team NAME) carries that team on every request: usage_events.team, the
 # `team` metric label, rate_limit.per_team, and the block below. A team's block may also

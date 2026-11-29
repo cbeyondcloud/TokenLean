@@ -23,6 +23,37 @@ date changes.
 
 ## 2026-11-29
 
+### Trial warnings reach tenants that have stopped calling — Enhancement [Enterprise]
+Trial warnings and the expiry notice were sent only when the tenant made a request, so a trial whose
+days ran out while the tenant was quiet ended without a webhook or email. The managed service now
+checks every trial on a timer (`rate_limit.trial.sweep_interval_seconds`, default 3600, 0 = off) and
+sends what is due. It uses the same events and send-once keys as the request path, so a warning is
+never sent twice, and only one instance checks per interval.
+- **[Enterprise]:** the timer and its delivery run in the managed service — <https://tokenlean.cbeyond.cloud/>
+
+### A stream the client leaves records its usage straight away — Bug fix
+When a client disconnected mid-stream, the streaming path's usage record ran only once Python's
+garbage collector reached the abandoned stream, a few event-loop turns later. It always ran exactly
+once in our tests, but nothing in the code guaranteed it, and when the server reported the disconnect
+as a failed send the stream was not closed at all until then. Every streamed response, on the OpenAI
+route and the Anthropic, Gemini and Responses routes, now closes its stream when it ends, so the usage
+record runs then. Normal streams are unchanged.
+
+### Delegate plugin asks the worker once more after an empty answer — Bug fix
+A reasoning worker model can spend its whole reply thinking and return no text: in a trial on a
+free model, the first forced large-file read got an empty answer and the agent had to read the file
+itself, while the next run answered. `bulk_read.py` now sends the request once more after an empty
+answer before telling the agent to read the file in ranges. HTTP errors and guardrail blocks are not
+retried. Tokens and cost are summed over both attempts, and stderr says when a retry happened.
+
+### Prose compression keeps line breaks and no longer drops sentences repeated on other lines — Bug fix
+G19's `text` strategy split each message on sentence ends and re-joined it with single spaces, so
+every line break after `.`, `?` or `!` became a space, and a sentence repeated anywhere in the message
+was dropped. That rewrote Markdown lists, numbered procedures and line-numbered files on a default
+install (271 line breaks merged in one 3,400-line file) for almost no saving, and could delete a
+step that legitimately repeats. Line breaks and spacing are now kept as written, and only a sentence
+repeated on the same line is removed. G19's savings on prose can fall slightly; they cannot rise.
+
 ### JSON repair re-ask now goes to the provider that served the request — Bug fix
 With `validate_output: repair`, the one corrective call made for a malformed JSON answer was sent
 with the bare model name, skipping the provider entry's routing (`api_base`, `api_version`,

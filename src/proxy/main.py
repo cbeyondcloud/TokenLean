@@ -15,7 +15,7 @@ import os
 import re
 import time
 import uuid
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any, Dict, Optional, Tuple
 
 import uvicorn
@@ -1840,7 +1840,7 @@ def _stream_response(ctx, call_model, call_kwargs, outgoing_params, request_id, 
     # The request id is known before the first chunk, so it goes with the headers: a caller
     # that abandons the stream (or whose stream fails before the cost frame) can still find
     # the call's usage row. The routed model is not sent: failover may still change it.
-    return StreamingResponse(event_gen(), media_type="text/event-stream",
+    return _ClosingStreamingResponse(event_gen(), media_type="text/event-stream",
                              headers={"x-tokenlean-request-id": request_id})
 
 
@@ -2788,10 +2788,41 @@ async def _next_or_end(iterator):
         return False, None
 
 
+async def _close_stream(iterator) -> None:
+    """Close an async iterator now, so its ``finally`` runs (the streaming path's usage
+    record lives in one). Without this a stream the client left was closed only when the
+    garbage collector reached it, a chain of finalizers later (backlog #170). Closing a
+    stream that already finished does nothing."""
+    aclose = getattr(iterator, "aclose", None)
+    if aclose is None:
+        return
+    try:
+        await aclose()
+    except Exception as exc:  # noqa: BLE001 - closing must never raise over the real outcome
+        logger.debug("closing a stream failed: %r", exc)
+
+
+class _ClosingStreamingResponse(StreamingResponse):
+    """A StreamingResponse that closes its body when it ends, however it ends.
+
+    When a client disconnects, Starlette cancels the task sending the stream (ASGI 2.3, what
+    uvicorn reports) or stops on the failed send (2.4); either way it leaves the body
+    generator suspended, to be closed by the garbage collector later. The streaming path's
+    usage record is in that generator's `finally` (backlog #170). Closing it here runs that
+    record when the response ends. A body that already finished is not affected."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await _close_stream(self.body_iterator)
+
+
 async def _paced(source_iter, keepalive_s: float, sent_at):
     """Items of ``source_iter``, with None put in whenever ``keepalive_s`` seconds pass with
     nothing sent to the client (``sent_at()``: when the caller last sent a frame). The wait
-    never cancels the pending item; it is cancelled only if the client goes away."""
+    never cancels the pending item; it is cancelled only if the client goes away, and then
+    the source is closed before this returns."""
     loop = asyncio.get_running_loop()
     iterator = source_iter.__aiter__()
     pending = None
@@ -2811,7 +2842,12 @@ async def _paced(source_iter, keepalive_s: float, sent_at):
             yield item
     finally:
         if pending is not None and not pending.done():
+            # The source is mid-item: cancel it and wait for the cancellation to land, which
+            # runs its `finally`. It cannot be closed while it is still running.
             pending.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await pending
+        await _close_stream(iterator)
 
 
 async def _translate_stream(translator, source_iter, keepalive_s: float = 0.0):
@@ -2831,37 +2867,43 @@ async def _translate_stream(translator, source_iter, keepalive_s: float = 0.0):
         yield line
     source = (_paced(source_iter, keepalive_s, lambda: last_sent[0]) if keepalive_s > 0
               else source_iter)
-    async for raw in source:
-        if raw is None:
-            last_sent[0] = loop.time()
-            yield _KEEPALIVE_COMMENT
-            continue
-        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
-        for frame in text.split("\n\n"):
-            frame = frame.strip()
-            if frame.startswith(_COST_COMMENT_PREFIX):
-                trailers.append(frame + "\n\n")
+    try:
+        async for raw in source:
+            if raw is None:
+                last_sent[0] = loop.time()
+                yield _KEEPALIVE_COMMENT
                 continue
-            if not frame.startswith("data:"):
-                continue
-            payload = frame[len("data:"):].strip()
-            if payload == "[DONE]":
-                continue  # translator.finish() owns the terminal framing
-            try:
-                obj = json.loads(payload)
-            except Exception as exc:
-                logger.debug("stream payload is not JSON, skipped: %r", exc)
-                continue
-            if isinstance(obj, dict) and "error" in obj and "choices" not in obj:
-                msg = obj.get("error")
-                for out in translator.error(msg if isinstance(msg, str) else "upstream error"):
+            text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            for frame in text.split("\n\n"):
+                frame = frame.strip()
+                if frame.startswith(_COST_COMMENT_PREFIX):
+                    trailers.append(frame + "\n\n")
+                    continue
+                if not frame.startswith("data:"):
+                    continue
+                payload = frame[len("data:"):].strip()
+                if payload == "[DONE]":
+                    continue  # translator.finish() owns the terminal framing
+                try:
+                    obj = json.loads(payload)
+                except Exception as exc:
+                    logger.debug("stream payload is not JSON, skipped: %r", exc)
+                    continue
+                if isinstance(obj, dict) and "error" in obj and "choices" not in obj:
+                    msg = obj.get("error")
+                    for out in translator.error(msg if isinstance(msg, str) else "upstream error"):
+                        last_sent[0] = loop.time()
+                        yield out
+                    errored = True
+                    continue
+                for out in translator.chunk(obj):
                     last_sent[0] = loop.time()
                     yield out
-                errored = True
-                continue
-            for out in translator.chunk(obj):
-                last_sent[0] = loop.time()
-                yield out
+    finally:
+        # A client that leaves closes this stream at a `yield`, which ends the loop above
+        # without closing `source`: close it here, so the usage record in the source's
+        # `finally` runs now (backlog #170). After a normal end this does nothing.
+        await _close_stream(source)
     # A stream that failed emits its protocol error frame and STOPS — never a synthetic
     # success termination (finish() would fabricate a finishReason:STOP / message_stop that
     # masks the upstream failure as a clean completion).
@@ -2973,7 +3015,7 @@ async def _translate_response(protocol, resp, *, want_stream: bool = False,
     SSE contract holds even on a cache hit. ``array_wrap`` — Gemini non-SSE
     streamGenerateContent returns a JSON array of GenerateContentResponse."""
     if isinstance(resp, StreamingResponse):
-        return StreamingResponse(
+        return _ClosingStreamingResponse(
             _translate_stream(protocol.stream_translator(), resp.body_iterator,
                               protocol.keepalive_seconds(get_config())),
             media_type=protocol.stream_media_type,
