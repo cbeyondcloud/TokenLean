@@ -78,7 +78,8 @@ def run(scenarios: List[dict], root: Path) -> List[dict]:
             row["error"] = str(exc)
             rows.append(row)
             continue
-        row.update({k: res[k] for k in ("model", "prompt_tokens", "completion_tokens", "cost_usd")})
+        row.update({k: res[k] for k in ("model", "prompt_tokens", "completion_tokens", "cost_usd",
+                                        "attempts")})
         row.update(score(res["answer"], expected))
         rows.append(row)
     return rows

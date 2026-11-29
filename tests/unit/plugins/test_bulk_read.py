@@ -9,11 +9,14 @@ import bulk_read
 
 
 class Stub:
-    """A one-thread HTTP server that records the request and replies as told."""
+    """A one-thread HTTP server that records the request and replies as told. `bodies`, when
+    set, is a queue of replies, one per request."""
 
     def __init__(self):
         self.status, self.body, self.headers = 200, {}, {}
+        self.bodies = []
         self.seen = {}
+        self.calls = 0
         stub = self
 
         class H(BaseHTTPRequestHandler):
@@ -21,7 +24,9 @@ class Stub:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 stub.seen = {"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                              "body": json.loads(raw)}
-                out = stub.body if isinstance(stub.body, bytes) else json.dumps(stub.body).encode()
+                stub.calls += 1
+                body = stub.bodies.pop(0) if stub.bodies else stub.body
+                out = body if isinstance(body, bytes) else json.dumps(body).encode()
                 self.send_response(stub.status)
                 for k, v in stub.headers.items():
                     self.send_header(k, v)
@@ -81,7 +86,8 @@ def test_request_carries_attribution_no_cache_and_a_low_temperature(stub):
     assert body["model"] == "gpt-4o-mini" and body["temperature"] == 0.2 and body["stream"] is False
     assert body["messages"][0]["role"] == "system" and "where is f?" in body["messages"][1]["content"]
     assert res == {"answer": "- `f` at a.py:2", "model": "gpt-4o-mini", "prompt_tokens": 900,
-                   "completion_tokens": 12, "cost_usd": 0.00015}
+                   "completion_tokens": 12, "cost_usd": 0.00015, "attempts": 1}
+    assert stub.calls == 1
 
 
 def test_model_is_configurable_and_cost_falls_back_to_the_body(stub):
@@ -109,7 +115,7 @@ def test_guardrail_block_empty_answer_and_non_json_are_failures(stub):
     with pytest.raises(bulk_read.DelegateError, match="guardrail"):
         bulk_read.ask("q", "c", stub.env)
     stub.body = ok(answer="   ")
-    with pytest.raises(bulk_read.DelegateError, match="empty"):
+    with pytest.raises(bulk_read.DelegateError, match="empty answer 2 times"):
         bulk_read.ask("q", "c", stub.env)
     stub.body = b"<html>gateway</html>"
     with pytest.raises(bulk_read.DelegateError, match="not JSON"):
@@ -149,3 +155,46 @@ def test_main_exit_codes_tell_the_agent_to_read_directly(stub, tmp_path, monkeyp
     stub.status, stub.body = 429, {"error": "slow"}
     assert bulk_read.main(["--question", "q", str(f)]) == 3
     assert capsys.readouterr().err.count("offset and limit") == 2
+
+
+def test_an_empty_answer_is_asked_once_more_and_both_attempts_are_counted(stub):
+    stub.headers = {"x-tokenlean-cost-usd": "0.000100"}
+    stub.bodies = [ok(answer=""), ok()]
+    res = bulk_read.ask("q", "c", stub.env)
+    assert stub.calls == 2
+    assert res["answer"] == "- `f` at a.py:2" and res["attempts"] == 2
+    assert res["prompt_tokens"] == 1800 and res["completion_tokens"] == 24
+    assert res["cost_usd"] == pytest.approx(0.0002)
+
+
+def test_an_answer_on_the_first_try_is_not_asked_again(stub):
+    stub.bodies = [ok(), ok(answer="second")]
+    assert bulk_read.ask("q", "c", stub.env)["answer"] == "- `f` at a.py:2"
+    assert stub.calls == 1
+
+
+@pytest.mark.parametrize("status", [400, 401, 402, 429, 500])
+def test_an_http_failure_is_not_retried(stub, status):
+    stub.status, stub.body = status, {"error": "x"}
+    with pytest.raises(bulk_read.DelegateError):
+        bulk_read.ask("q", "c", stub.env)
+    assert stub.calls == 1
+
+
+def test_a_guardrail_block_is_not_retried(stub):
+    stub.body = {"choices": [{"message": {"content": ""}, "finish_reason": "content_filter"}]}
+    with pytest.raises(bulk_read.DelegateError, match="guardrail"):
+        bulk_read.ask("q", "c", stub.env)
+    assert stub.calls == 1
+
+
+def test_main_reports_a_retry_on_stderr(stub, tmp_path, monkeypatch, capsys):
+    f = tmp_path / "a.py"
+    f.write_text("x\n", encoding="utf-8")
+    stub.bodies = [ok(answer=""), ok()]
+    for k, v in stub.env.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("TOKENLEAN_DELEGATE", raising=False)
+    assert bulk_read.main(["--question", "q", str(f)]) == 0
+    assert "attempts=2" in capsys.readouterr().err
+

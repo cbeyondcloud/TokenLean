@@ -61,7 +61,8 @@ class G19Headroom:
 
         if ctx.content_preserved:
             # The caller needs its content verbatim (e.g. a line-numbered file corpus sent
-            # to a worker model: the text strategy joins lines and drops repeated sentences).
+            # to a worker model: even with line breaks kept (#186), the text strategy drops a
+            # sentence repeated on its own line, and a line-numbered file must arrive exact).
             return ctx
 
         tokens_before = ctx.current_token_count
@@ -454,7 +455,7 @@ def _compress(text: str, content_type: str, strategy: Dict[str, Any]) -> Optiona
     why the headroom JSON path was removed (backlog #48).
 
     Prose ("text") DOES reach here on the request side — the shipped config enables the
-    `text` strategy so repeated boilerplate in a pasted payload is deduped. ANSWER content
+    `text` strategy, which drops a sentence repeated on the same line (line breaks kept, #186). ANSWER content
     (assistant messages, ALL types) is blocked on the RESPONSE side by
     `response_side_compress_answers` (default false), because there the content is the
     user-visible answer; response-side tool RESULTS still flow through here. (An earlier
@@ -705,41 +706,59 @@ def _in_string(line: str, pos: int) -> bool:
     return in_single or in_double
 
 
+# A line break, kept as written. Lines are the unit of structure in prose a caller sends:
+# Markdown lists, numbered procedures, legal clauses and line-numbered file corpora.
+_LINE_BREAK = re.compile(r"(\r\n|\r|\n)")
+# The spaces or tabs after a sentence's closing punctuation, on one line. Captured, so a
+# kept sentence keeps the spacing that came before it.
+_SENTENCE_GAP = re.compile(r"(?<=[.!?])([ \t]+)")
+
+
+def _compress_line(line: str, dedupe: bool, max_len: int) -> str:
+    """One line with its repeated sentences removed (each with the gap before it), and
+    each sentence longer than `max_len` cut, the spacing of everything kept unchanged."""
+    parts = _SENTENCE_GAP.split(line)
+    out = [parts[0]]
+    seen = {parts[0].strip()}
+    for gap, sentence in zip(parts[1::2], parts[2::2]):
+        key = sentence.strip()
+        if max_len and len(key) > max_len:
+            sentence = sentence[:max_len] + "…"
+            key = sentence.strip()
+        if dedupe and key and key in seen:
+            continue
+        seen.add(key)
+        out += [gap, sentence]
+    if max_len and len(parts[0].strip()) > max_len:
+        out[0] = parts[0][:max_len] + "…"
+    return "".join(out)
+
+
 def _compress_text(text: str, strategy: Dict[str, Any]) -> Optional[str]:
-    """Reduce verbosity of plain prose by deduplicating repeated sentences and
-    stripping filler phrases. The only text compressor there is — prose never had a
-    headroom path, and JSON's was removed in #48.
+    """Reduce verbosity of plain prose by removing a sentence repeated within the same
+    line. The only text compressor there is — prose never had a headroom path, and JSON's
+    was removed in #48.
+
+    Every line break and all spacing are kept as written; only a repeated sentence (with
+    the gap before it) is removed. Backlog #186: this used to split the whole message on
+    sentence ends and re-join with one space, so every line break after `.`, `?` or `!`
+    became a space, and a sentence repeated ANYWHERE in the message was dropped. That
+    rewrote Markdown lists, numbered procedures and line-numbered files on billed 200s
+    (271 line breaks collapsed in one 3,400-line file) for a size change near zero, and
+    deleted steps that legitimately repeat. A repeated LINE is never touched here.
 
     Strategy keys:
-      dedupe_sentences (bool, default True)  — collapse exact-duplicate sentences
+      dedupe_sentences (bool, default True)  — drop a sentence repeated on the same line
       max_sentence_len (int, default 0)      — truncate sentences longer than N chars (0=off)
     """
     dedupe = strategy.get("dedupe_sentences", True)
     max_len = strategy.get("max_sentence_len", 0)
-
-    # Split on sentence-ending punctuation followed by whitespace
-    sentence_end = re.compile(r"(?<=[.!?])\s+")
-    sentences = sentence_end.split(text.strip())
-
-    seen: dict = {}
-    result = []
-    for s in sentences:
-        s = s.strip()
-        if not s:
-            continue
-        if max_len and len(s) > max_len:
-            s = s[:max_len] + "…"
-        if dedupe:
-            if s in seen:
-                seen[s] += 1
-                continue
-            seen[s] = 1
-        result.append(s)
-
-    if not result:
+    if not (dedupe or max_len):
         return None
 
-    compressed = " ".join(result)
+    pieces = _LINE_BREAK.split(text)
+    pieces[0::2] = [_compress_line(line, dedupe, max_len) for line in pieces[0::2]]
+    compressed = "".join(pieces)
     return compressed if len(compressed) < len(text) else None
 
 

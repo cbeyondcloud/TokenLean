@@ -199,71 +199,18 @@ class G00RateLimit:
                                ctx.request_id, exc)
                 requests_used = 0
 
-        summary = trial_summary(trial, requests_used, enforced=True,
-                                now=datetime.now(timezone.utc))
-        try:
-            generation = int(trial.get("generation") or 0)
-        except (TypeError, ValueError):
-            generation = 0
+        summary = await emit_trial_events(redis, tenant_id, redis_prefix, trial,
+                                          requests_used, tcfg.get("warn_pcts"),
+                                          datetime.now(timezone.utc))
         effective = summary.get("status")
-
         if effective in ("expired", "cancelled"):
             reason = "cancelled" if effective == "cancelled" else "exhausted"
-            try:
-                first = await redis.set(f"{redis_prefix}trialexpired:{generation}", "1",
-                                        nx=True, ex=8640000)  # 100 days
-            except Exception:
-                first = True  # dedup unavailable → still emit once (best-effort)
-            if first:
-                events.schedule_event(tenant_id, events.TRIAL_EXPIRED, {
-                    "reason": reason,
-                    "dimension": summary.get("dimension"),
-                    "days": summary.get("days"),
-                    "max_requests": summary.get("max_requests"),
-                    "requests_used": summary.get("requests_used"),
-                    "generation": generation,
-                })
             raise RateLimitExceeded(
                 retry_after=86400,
                 limit_type="trial_expired",
                 scope=f"tenant={tenant_id},reason={reason},"
                       f"dimension={summary.get('dimension')},used={summary.get('requests_used')}",
             )
-
-        if effective == "active" and summary.get("valid"):
-            await self._maybe_warn_trial(ctx, redis, tcfg, tenant_id, redis_prefix,
-                                         generation, summary)
-
-    async def _maybe_warn_trial(self, ctx, redis, tcfg, tenant_id, redis_prefix,
-                                generation: int, summary: Dict[str, Any]) -> None:
-        """Emit a one-shot ``trial.threshold`` event the first time ``pct_used``
-        crosses each configured warn %% (``rate_limit.trial.warn_pcts``, default
-        80/90) for this trial generation. De-duped per (generation, pct) via Redis
-        SETNX so a bumped generation (extend/set) re-arms the warnings. Best-effort;
-        never breaks the request."""
-        pct_used = float(summary.get("pct_used") or 0.0)
-        warn_pcts = sorted({int(p) for p in (tcfg.get("warn_pcts") or [80, 90]) if int(p) > 0})
-        for threshold in warn_pcts:
-            if pct_used < threshold:
-                continue
-            try:
-                first = await redis.set(f"{redis_prefix}trialwarn:{generation}:{threshold}",
-                                        "1", nx=True, ex=8640000)
-                if not first:
-                    continue  # already warned at this threshold for this generation
-            except Exception as exc:
-                logger.debug("trial %d%% warning skipped: its dedup key could not be set (%s)",
-                             threshold, exc)
-                continue  # dedup unavailable → skip rather than spam
-            events.schedule_event(tenant_id, events.TRIAL_THRESHOLD, {
-                "pct": threshold,
-                "dimension": summary.get("dimension"),
-                "pct_days": summary.get("pct_days"),
-                "pct_requests": summary.get("pct_requests"),
-                "days_remaining": summary.get("days_remaining"),
-                "requests_remaining": summary.get("requests_remaining"),
-                "generation": generation,
-            })
 
     async def _check_quota(self, ctx, redis, rl_cfg: Dict[str, Any]) -> None:
         """WS23 monthly request-quota gate from the billing rate card.
@@ -627,3 +574,78 @@ async def add_to_spend(redis_prefix: str, cost_usd: float, team: Optional[str] =
                 await redis.expire(key, 40 * 86400)
         except Exception as exc:
             logger.debug("spend counter bump failed: %s", exc)
+
+
+_TRIAL_KEY_TTL = 8640000  # 100 days: a trial's send-once keys outlive any trial
+
+
+async def emit_trial_events(redis, tenant_id: str, redis_prefix: str, trial: Dict[str, Any],
+                            requests_used: int, warn_pcts: Any, now: datetime) -> Dict[str, Any]:
+    """Emit this trial's due ``trial.expired`` / ``trial.threshold`` events, each at most
+    once per trial generation, and return the trial's summary.
+
+    The one place that decides what is due. G00 calls it on a request; the commercial trial
+    sweep calls it on a timer for tenants that are not calling (backlog #179). Both use the
+    same Redis send-once keys (SET NX), so an event is never sent twice, whichever path or
+    instance gets there first, and a bumped generation (extend / set) re-arms the warnings.
+
+    * expired or cancelled: one ``trial.expired``. If its key cannot be set it is sent
+      anyway (once is better than never for the event that ends access).
+    * active, with a valid ``started_at``: one ``trial.threshold`` per warn %% crossed
+      (default 80 / 90). If a key cannot be set that warning is skipped rather than risk
+      repeats. Best-effort: never raises.
+    """
+    summary = trial_summary(trial, requests_used, enforced=True, now=now)
+    try:
+        generation = int(trial.get("generation") or 0)
+    except (TypeError, ValueError):
+        generation = 0
+    effective = summary.get("status")
+
+    if effective in ("expired", "cancelled"):
+        reason = "cancelled" if effective == "cancelled" else "exhausted"
+        try:
+            first = await redis.set(f"{redis_prefix}trialexpired:{generation}", "1",
+                                    nx=True, ex=_TRIAL_KEY_TTL)
+        except Exception:
+            first = True  # dedup unavailable → still emit once (best-effort)
+        if first:
+            events.schedule_event(tenant_id, events.TRIAL_EXPIRED, {
+                "reason": reason,
+                "dimension": summary.get("dimension"),
+                "days": summary.get("days"),
+                "max_requests": summary.get("max_requests"),
+                "requests_used": summary.get("requests_used"),
+                "generation": generation,
+            })
+        return summary
+
+    if effective != "active" or not summary.get("valid"):
+        return summary
+    pct_used = float(summary.get("pct_used") or 0.0)
+    try:
+        pcts = sorted({int(p) for p in (warn_pcts or [80, 90]) if int(p) > 0})
+    except (TypeError, ValueError):
+        pcts = [80, 90]
+    for threshold in pcts:
+        if pct_used < threshold:
+            continue
+        try:
+            first = await redis.set(f"{redis_prefix}trialwarn:{generation}:{threshold}",
+                                    "1", nx=True, ex=_TRIAL_KEY_TTL)
+            if not first:
+                continue  # already warned at this threshold for this generation
+        except Exception as exc:
+            logger.debug("trial %d%% warning skipped: its dedup key could not be set (%s)",
+                         threshold, exc)
+            continue  # dedup unavailable → skip rather than spam
+        events.schedule_event(tenant_id, events.TRIAL_THRESHOLD, {
+            "pct": threshold,
+            "dimension": summary.get("dimension"),
+            "pct_days": summary.get("pct_days"),
+            "pct_requests": summary.get("pct_requests"),
+            "days_remaining": summary.get("days_remaining"),
+            "requests_remaining": summary.get("requests_remaining"),
+            "generation": generation,
+        })
+    return summary

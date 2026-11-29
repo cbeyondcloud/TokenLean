@@ -612,6 +612,36 @@ class TestCompressText:
         result = _compress_text(text, {"dedupe_sentences": True})
         assert result is None
 
+    # --- Backlog #186: line structure is kept; only same-line repeats are removed ---
+
+    def test_every_line_break_and_its_spacing_are_kept(self):
+        text = "A.  B. A.\r\nA.\tA.\n  Indented. Indented.  \n\nEnd."
+        result = _compress_text(text, {"dedupe_sentences": True})
+        assert result == "A.  B.\r\nA.\n  Indented.  \n\nEnd."
+
+    def test_a_sentence_repeated_on_another_line_is_kept(self):
+        text = "Steps:\n1. Click Save.\n2. Reload the page.\n3. Click Save."
+        assert _compress_text(text, {"dedupe_sentences": True}) is None
+
+    def test_a_line_numbered_corpus_is_left_as_written(self):
+        corpus = "\n".join(f"{i}: # Step {i % 3}. Then the value is set." for i in range(1, 80))
+        assert _compress_text(corpus, {"dedupe_sentences": True}) is None
+
+    def test_a_repeated_last_sentence_takes_its_gap_with_it(self):
+        assert _compress_text("Repeat me. Keep. Repeat me.",
+                              {"dedupe_sentences": True}) == "Repeat me. Keep."
+
+    def test_dedupe_off_and_no_truncation_is_a_no_op(self):
+        assert _compress_text("A. A. A.", {"dedupe_sentences": False,
+                                           "max_sentence_len": 0}) is None
+
+    def test_the_output_never_holds_less_than_dropping_same_line_repeats(self):
+        """The saving can only fall versus the old whole-message dedupe, never rise: every
+        line keeps its first copy of each sentence, in order."""
+        text = "\n".join(["Alpha. Beta. Alpha.", "Beta. Gamma.", "Alpha."])
+        result = _compress_text(text, {"dedupe_sentences": True})
+        assert result.splitlines() == ["Alpha. Beta.", "Beta. Gamma.", "Alpha."]
+
     def test_text_uses_the_builtin_text_compressor(self):
         """Prose never had a third-party path, and after backlog #48 neither does JSON."""
         result = _compress("Repeat me. Repeat me. Repeat me.", "text",

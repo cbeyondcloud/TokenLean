@@ -597,3 +597,149 @@ async def test_the_chat_route_is_unchanged_by_the_private_header_filter():
     ctx = meter.record.await_args.args[0]
     assert ctx.routing_headers.get("x_codex_window_id") == "w-1"
     assert ctx.ingress_protocol == "openai"
+
+
+# --- Backlog #170: a stream the client leaves records its usage once, when it is closed ---
+#
+# `_translate_stream` wraps the streaming path's generator, whose `finally` records the
+# request's usage. Before the fix that `finally` ran only when the garbage collector reached
+# the abandoned generators, a chain of finalizers later. These drive the wrapper directly
+# with a source whose `finally` counts.
+
+class _Translator:
+    def start(self):
+        return []
+
+    def chunk(self, obj):
+        return [f"data: {obj['n']}\n\n"]
+
+    def error(self, msg):
+        return []
+
+    def finish(self):
+        return ["done\n\n"]
+
+
+def _counted_source(closed, slow_after=None, items=None):
+    async def src():
+        try:
+            n = 0
+            while items is None or n < items:
+                n += 1
+                if slow_after and n > slow_after:
+                    await asyncio.sleep(3600)   # a provider that has gone quiet
+                yield ('data: {"n": %d}\n\n' % n).encode()
+                await asyncio.sleep(0)
+        finally:
+            closed.append(1)
+    return src()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keepalive", [0.0, 0.05])
+async def test_a_stream_closed_mid_flight_records_its_usage_once_and_at_once(keepalive):
+    """The client leaves between frames: the server closes the stream at a `yield`."""
+    import main
+    closed = []
+    gen = main._translate_stream(_Translator(), _counted_source(closed), keepalive)
+    for _ in range(3):
+        await gen.__anext__()
+    await gen.aclose()
+    assert closed == [1]          # at once: no event-loop turn, no garbage collection
+    for _ in range(20):
+        await asyncio.sleep(0)
+    assert closed == [1]          # and only once
+
+
+@pytest.mark.asyncio
+async def test_a_stream_cancelled_while_waiting_on_a_quiet_provider_records_once():
+    """The client leaves while a keepalive is waiting on the provider: the item in flight is
+    cancelled, the source's `finally` runs, and no task is left behind."""
+    import main
+    closed = []
+    gen = main._translate_stream(_Translator(), _counted_source(closed, slow_after=2), 0.05)
+
+    async def consume():
+        async for _ in gen:
+            pass
+
+    task = asyncio.ensure_future(consume())
+    await asyncio.sleep(0.3)      # two items, then keepalives while the provider is quiet
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    assert closed == [1]
+    left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+    assert left == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("keepalive", [0.0, 0.05])
+async def test_a_stream_read_to_the_end_records_its_usage_once(keepalive):
+    import main
+    closed = []
+    out = [line async for line in main._translate_stream(
+        _Translator(), _counted_source(closed, items=3), keepalive)]
+    assert out[-1] == "done\n\n"
+    assert closed == [1]
+
+
+def _counted_body(closed):
+    async def body():
+        try:
+            for n in range(1, 1000):
+                yield f"data: {n}\n\n"
+                await asyncio.sleep(0)
+        finally:
+            closed.append(1)
+    return body()
+
+
+@pytest.mark.asyncio
+async def test_the_response_closes_its_body_when_the_send_fails():
+    """ASGI 2.4: the server reports the disconnect as a failed send."""
+    import main
+    closed, sent = [], []
+
+    async def send(message):
+        sent.append(message)
+        if len(sent) > 3:
+            raise OSError("client went away")
+
+    async def receive():
+        await asyncio.sleep(3600)
+
+    resp = main._ClosingStreamingResponse(_counted_body(closed), media_type="text/event-stream")
+    scope = {"type": "http", "asgi": {"spec_version": "2.4"}}
+    with pytest.raises(Exception):
+        await resp(scope, receive, send)
+    assert closed == [1]
+
+
+@pytest.mark.asyncio
+async def test_the_response_closes_its_body_when_the_client_disconnects():
+    """ASGI 2.3 (what uvicorn reports): Starlette cancels the sending task on a disconnect
+    message and leaves the body suspended; the response closes it."""
+    import main
+    closed = []
+    disconnected = asyncio.Event()
+
+    async def send(message):
+        await asyncio.sleep(0)
+        if message.get("type") == "http.response.body" and len(closed) == 0:
+            disconnected.set()
+
+    async def receive():
+        await disconnected.wait()
+        return {"type": "http.disconnect"}
+
+    resp = main._ClosingStreamingResponse(_counted_body(closed), media_type="text/event-stream")
+    await resp({"type": "http", "asgi": {"spec_version": "2.3"}}, receive, send)
+    assert closed == [1]
+
+
+def test_every_billed_stream_is_sent_by_the_closing_response():
+    import inspect
+    import main
+    assert "_ClosingStreamingResponse(event_gen()" in inspect.getsource(main._stream_response)
+    assert "_ClosingStreamingResponse(" in inspect.getsource(main._translate_response)

@@ -322,6 +322,7 @@ tests/unit/api/test_docs_cache.py
 # Outbound webhooks — dispatcher + router tests (commercial). The OSS event-seam tests
 # (tests/unit/test_events.py) stay in core.
 tests/unit/api/test_webhooks.py
+tests/unit/api/test_trial_sweep.py
 # Docs seeder Phase-3 (--sync/--generate) tests — the seeder itself is commercial.
 tests/unit/scripts/test_seed_product_docs.py
 tests/unit/portal/

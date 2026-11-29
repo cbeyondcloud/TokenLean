@@ -12,8 +12,11 @@ from middleware.g05_cache import _ANSWER_NEUTRAL_PARAMS, _ANSWER_PARAMS
 from middleware.g19_headroom import G19Headroom
 from protocols.base import header_params
 
+# Each line repeats a sentence on itself, which G19's text strategy still removes (#186 made
+# it keep line breaks and stop removing sentences repeated across lines), so the header has
+# something to keep.
 _CORPUS = "\n".join(
-    f"{i}: # Step {i % 3}. Then the value is set." for i in range(1, 80)
+    f"{i}: # Step {i % 3}. Then the value is set. Then the value is set." for i in range(1, 80)
 )
 _G19 = {"groups": {"G19_headroom": {
     "enabled": True, "request_side_enabled": True, "min_length_to_compress": 50,
@@ -45,7 +48,8 @@ def test_the_cache_classifies_it_as_answer_neutral_like_its_opt_in_twin():
 async def test_g19_rewrites_the_corpus_without_the_header(make_ctx):
     ctx = make_ctx([{"role": "user", "content": _CORPUS}], config=_G19)
     ctx = await G19Headroom().process_request(ctx)
-    assert ctx.messages[0]["content"] != _CORPUS  # the defect the header exists for
+    assert ctx.messages[0]["content"] != _CORPUS  # G19 still rewrites it without the header
+    assert ctx.messages[0]["content"].count("\n") == _CORPUS.count("\n")  # #186: lines kept
 
 
 @pytest.mark.asyncio
