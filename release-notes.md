@@ -23,6 +23,13 @@ date changes.
 
 ## 2026-11-29
 
+### Tool pruning keeps camelCase tools the request asks for — Bug fix
+When a request offers more tools than the configured cap, the agent-architecture check keeps the
+ones whose names and descriptions match the request. Names were split only at underscores, so a
+camelCase name such as `startEngine` never matched "start the engine" and was pruned first. In the
+public benchmark's tool-loop episodes the model then could not make the call the task needed, and
+took extra turns instead. Names now split at camelCase boundaries too.
+
 ### Worker presets for delegated calls, and a delegated-work summary — Enhancement (OSS + Enterprise)
 A caller sends `X-Preset: <name>` and the proxy fills in the stored instructions (as a system
 message, also counted in the savings baseline), model and temperature, before rate limiting,
