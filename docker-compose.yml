@@ -149,7 +149,10 @@ services:
       LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       CONFIG_GCS_BUCKET: ${CONFIG_GCS_BUCKET:-}
       CONFIG_LOCAL_PATH: /app/config/config.yaml
-      GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+      # No GCP_PROJECT_ID here on purpose (backlog #190). The local proxy has no GCP
+      # credentials, and a project id tells it GCP is configured: a GDPR erase then tried
+      # the tenant's document bucket and answered 503 "incomplete", and key lookups tried
+      # Secret Manager. .env sets GCP_PROJECT_ID for the GCP deploy scripts only.
       LOCAL_PROXY_KEYS_FILE: /app/config/local-keys.json
       # H2: /metrics lists tenant ids with their token and cost figures. With no
       # METRICS_SCRAPE_TOKEN the proxy refuses every scrape unless

@@ -23,6 +23,37 @@ date changes.
 
 ## 2026-11-29
 
+### Worker presets for delegated calls, and a delegated-work summary — Enhancement (OSS + Enterprise)
+A caller sends `X-Preset: <name>` and the proxy fills in the stored instructions (as a system
+message, also counted in the savings baseline), model and temperature, before rate limiting,
+guardrails, caching and routing. A preset for the caller's team wins over one with no team; an
+unknown name is refused with a 400 rather than run without its instructions. No header, no change.
+The coding-agent plugin sends it when `TOKENLEAN_DELEGATE_PRESET` is set.
+- **OSS:** the engine, `delegation.presets` in `config.yaml`, and a readiness check.
+- **[Enterprise]:** a presets section in the portal's Agents tab (audited), presets shown in the
+  admin console's tenant view, and a delegated-work summary by agent and team: measured worker
+  tokens and cost, plus an optional estimate at a reference model, shown beside the cost and never
+  netted into a saving — <https://tokenlean.cbeyond.cloud/>
+
+### The benchmark launchers keep the stack that is running — Bug fix
+`examples/benchmark/run.sh` and `run.ps1` built and started the proxy from the base compose file
+only. On a stack started with the commercial override that replaced the running proxy with the
+open-source image, so the benchmark measured a different build than the one deployed. Both now
+read which compose files the running proxy came from and keep them.
+
+### Local GDPR erase completes when .env holds a GCP project id — Bug fix
+The local Docker stack passed the GCP project id from `.env` (set there for GCP deploys) to the
+proxy, which has no GCP credentials locally. The proxy then treated GCP as configured: a tenant
+data erase tried the document bucket and reported itself incomplete, and key lookups tried Secret
+Manager first. The local stack no longer passes it; GCP deploys are unchanged.
+
+### Chat models no longer get the reasoning budget instruction — Bug fix
+The reasoning budget added a short instruction ("reason concisely, do not skip any step") to every
+request, also on models that do not reason. There it had nothing to bound: it added input tokens to
+each request, and on a benchmark maths question it made the answer twice as long, so it hit its
+length limit before the final number. The instruction now goes only to models that reason; their
+budget and wording are unchanged.
+
 ### Portal tabs for agents, routing rules, tool policy and webhooks load again — Bug fix [Enterprise]
 The managed portal's server forwards only the API paths on its list to the proxy, and answers any
 other one with the page itself. The Agents, Routing, Tool Policy and Webhooks tabs and the trial card

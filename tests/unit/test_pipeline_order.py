@@ -731,3 +731,17 @@ class TestProviderAdapterReResolvedAfterG06:
             await pipeline.process_request(ctx)
 
         assert ctx.provider_adapter.name == "openai"
+
+
+def test_preset_applied_after_overlays_and_before_adapter_and_g00():
+    """#180: X-Preset must see every overlay (tenant, team, operator) and run before the
+    adapter, G00, G30/G29, G05 and G06, so they all see the final request."""
+    src = open(os.path.join(os.path.dirname(__file__), "..", "..", "src", "proxy", "middleware",
+                            "pipeline.py"), encoding="utf-8").read()
+    body = src[src.index("async def process_request"):]
+    i_overlay = body.index("ctx.config = apply_operator_overlay(ctx.config, ctx.tenant_id)")
+    i_default = body.index('ctx.params.get("_model_defaulted")')
+    i_preset = body.index("apply_preset(ctx)")
+    i_adapter = body.index("ctx.provider_adapter = get_adapter(")
+    i_g00 = body.index('"G00-rate-limit"')
+    assert i_overlay < i_default < i_preset < i_adapter < i_g00

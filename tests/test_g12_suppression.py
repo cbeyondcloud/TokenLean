@@ -277,12 +277,56 @@ class TestSuppressionOnListContent:
 
     async def test_the_request_no_longer_fails(self, make_ctx):
         ctx = make_ctx([{"role": "system", "content": [dict(p) for p in self.PARTS]},
-                        {"role": "user", "content": "What is 2+2?"}])
+                        {"role": "user", "content": "What is 2+2?"}], model="o4-mini")
         ctx.config["groups"]["G12_reasoning"] = {
             "enabled": True, "default_effort": "medium",
             "reasoning_suppression_prompts": {"medium": "Be concise."}}
         ctx = await G12ReasoningBudget().process_request(ctx)
         assert ctx.messages[0]["content"] == [*self.PARTS, {"type": "text", "text": "Be concise."}]
+
+
+
+class TestSuppressionOnlyOnModelsThatReason:
+    """Backlog #192: the budget sentence went into every request, on models with no reasoning
+    to bound. On gpt-4o-mini it added a system message to every request and, on one
+    benchmark item, doubled the answer and cut it off before the number asked for."""
+
+    CFG = {"enabled": True, "default_effort": "medium",
+           "reasoning_suppression_prompts": {"low": "Answer directly.", "medium": "Be concise."}}
+
+    @pytest.mark.parametrize("model", ["gpt-4o-mini", "gpt-4o", "gpt-4.1"])
+    async def test_a_model_that_does_not_reason_gets_no_sentence(self, make_ctx, model):
+        messages = [{"role": "system", "content": "You are helpful."},
+                    {"role": "user", "content": "What is 2+2?"}]
+        ctx = make_ctx(messages, model=model)
+        ctx.config["groups"]["G12_reasoning"] = dict(self.CFG)
+        ctx = await G12ReasoningBudget().process_request(ctx)
+        assert ctx.messages == messages
+        assert "reasoning_effort" not in ctx.params
+        assert not [s for s in ctx.savings.step_savings if s.group == "G12"]
+
+    async def test_without_a_system_message_none_is_added(self, make_ctx):
+        messages = [{"role": "user", "content": "Hi"}]
+        ctx = make_ctx(messages, model="gpt-4o-mini", params={"reasoning_effort": "low"})
+        ctx.config["groups"]["G12_reasoning"] = dict(self.CFG)
+        ctx = await G12ReasoningBudget().process_request(ctx)
+        assert ctx.messages == messages
+
+    @pytest.mark.parametrize("model", ["o4-mini", "o3-mini", "o1"])
+    async def test_a_model_that_reasons_still_gets_it(self, make_ctx, model):
+        ctx = make_ctx([{"role": "system", "content": "You are helpful."},
+                        {"role": "user", "content": "What is 2+2?"}], model=model)
+        ctx.config["groups"]["G12_reasoning"] = dict(self.CFG)
+        ctx = await G12ReasoningBudget().process_request(ctx)
+        assert ctx.messages[0]["content"].endswith("Be concise.")
+
+    async def test_the_routed_model_decides_not_the_requested_one(self, make_ctx):
+        ctx = make_ctx([{"role": "system", "content": "You are helpful."},
+                        {"role": "user", "content": "Hi"}], model="o4-mini")
+        ctx.routed_model = "gpt-4o-mini"      # G06 routed it down
+        ctx.config["groups"]["G12_reasoning"] = dict(self.CFG)
+        ctx = await G12ReasoningBudget().process_request(ctx)
+        assert ctx.messages[0]["content"] == "You are helpful."
 
 
 if __name__ == "__main__":

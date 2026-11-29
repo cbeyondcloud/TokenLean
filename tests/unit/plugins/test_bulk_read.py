@@ -15,7 +15,9 @@ class Stub:
     def __init__(self):
         self.status, self.body, self.headers = 200, {}, {}
         self.bodies = []
+        self.statuses = []
         self.seen = {}
+        self.all_seen = []
         self.calls = 0
         stub = self
 
@@ -24,10 +26,11 @@ class Stub:
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 stub.seen = {"path": self.path, "headers": {k.lower(): v for k, v in self.headers.items()},
                              "body": json.loads(raw)}
+                stub.all_seen.append(stub.seen)
                 stub.calls += 1
                 body = stub.bodies.pop(0) if stub.bodies else stub.body
                 out = body if isinstance(body, bytes) else json.dumps(body).encode()
-                self.send_response(stub.status)
+                self.send_response(stub.statuses.pop(0) if stub.statuses else stub.status)
                 for k, v in stub.headers.items():
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(out)))
@@ -198,3 +201,38 @@ def test_main_reports_a_retry_on_stderr(stub, tmp_path, monkeypatch, capsys):
     assert bulk_read.main(["--question", "q", str(f)]) == 0
     assert "attempts=2" in capsys.readouterr().err
 
+
+
+def test_no_preset_env_sends_no_preset_header_and_the_built_in_instructions(stub):
+    stub.body = ok()
+    bulk_read.ask("q", "c", stub.env)
+    assert "x-preset" not in stub.seen["headers"]
+    assert stub.seen["body"]["messages"][0]["role"] == "system"
+
+
+def test_a_preset_sends_the_header_and_leaves_instructions_to_the_proxy(stub):
+    stub.body = ok()
+    bulk_read.ask("q", "c", dict(stub.env, TOKENLEAN_DELEGATE_PRESET=" bulk-reader "))
+    assert stub.seen["headers"]["x-preset"] == "bulk-reader"
+    body = stub.seen["body"]
+    assert [m["role"] for m in body["messages"]] == ["user"]
+    assert "temperature" not in body
+    assert stub.seen["headers"]["x-agentic-agent"] == "bulk-reader"
+
+
+def test_an_unknown_preset_falls_back_once_to_the_built_in_instructions(stub, capsys):
+    stub.statuses = [400]
+    stub.bodies = [{"error": {"code": "preset_not_found", "message": "x"}}, ok()]
+    res = bulk_read.ask("q", "c", dict(stub.env, TOKENLEAN_DELEGATE_PRESET="gone"))
+    assert res["answer"] == "- `f` at a.py:2" and stub.calls == 2
+    first, second = stub.all_seen
+    assert first["headers"]["x-preset"] == "gone" and "x-preset" not in second["headers"]
+    assert second["body"]["messages"][0]["role"] == "system"
+    assert "not on the proxy" in capsys.readouterr().err
+
+
+def test_another_400_with_a_preset_is_not_retried(stub):
+    stub.status, stub.body = 400, {"error": {"code": "model_not_configured"}}
+    with pytest.raises(bulk_read.DelegateError):
+        bulk_read.ask("q", "c", dict(stub.env, TOKENLEAN_DELEGATE_PRESET="p"))
+    assert stub.calls == 1

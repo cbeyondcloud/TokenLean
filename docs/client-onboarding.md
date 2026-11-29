@@ -134,7 +134,11 @@ agents, or to send the worker call to a different proxy or key, set `TOKENLEAN_B
 (no `/v1`) and `TOKENLEAN_API_KEY` in the environment the agent runs in.
 With neither configured, or `TOKENLEAN_DELEGATE=off`, the hook allows every read.
 Other settings: `TOKENLEAN_DELEGATE_MODEL` (default `gpt-4o-mini`),
-`TOKENLEAN_DELEGATE_MIN_LINES` (default 350).
+`TOKENLEAN_DELEGATE_MIN_LINES` (default 350), and `TOKENLEAN_DELEGATE_PRESET` (unset by
+default): the name of a worker preset stored on the proxy (`delegation.presets`, or the
+portal's Agents tab on Enterprise). With it set, the worker call sends `X-Preset` and the
+proxy supplies the instructions, model and temperature your platform team chose; if the
+proxy has no preset by that name, the script falls back to its built-in instructions once.
 
 Each worker call is an ordinary proxy request, so redaction and injection checks, the
 tenant's own provider key and billing apply. It is tagged `X-Agentic-Agent: bulk-reader`

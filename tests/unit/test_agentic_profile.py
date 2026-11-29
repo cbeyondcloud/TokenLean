@@ -372,7 +372,9 @@ _SIMPLE = [{"role": "user", "content": "What is 2+2?"}]
 DETECTED_WHEN_ON = {
     "G6_routing": ("gpt-4o", _SIMPLE),               # cascade sends a simple ask down a tier
     "G10_memory": ("gpt-4o-mini", None),             # trims / summarises history
-    "G12_reasoning": ("gpt-4o-mini", None),          # injects a budget prompt
+    # A budget prompt goes only to a model that reasons (backlog #192): on a chat model G12
+    # now changes nothing, which is the point of the fix.
+    "G12_reasoning": (_REASONING_MODEL, None),       # injects a budget prompt
     "G16_agent_arch": ("gpt-4o-mini", None),         # prunes tool definitions
     "G19_headroom": ("gpt-4o-mini", None),           # compacts the JSON tool result
     "g22_deduplication": ("gpt-4o-mini", None),      # drops the repeated turn

@@ -42,7 +42,8 @@ class G12ReasoningBudget:
         # setting, and a default the tenant chose, are used as they are. The suppression
         # prompt below still follows `effort`.
         sent = effort
-        if adapter.supports_reasoning(ctx.routed_model.lower(), ctx.config):
+        reasons = adapter.supports_reasoning(ctx.routed_model.lower(), ctx.config)
+        if reasons:
             if not any(ctx.params.get(k) for k in adapter.reasoning_param_keys()) \
                     and not _tenant_chose_effort(ctx):
                 sent = _capped_at_provider_default(effort, adapter, ctx)
@@ -81,9 +82,14 @@ class G12ReasoningBudget:
             else:
                 ctx.reasoning_mode = sent
 
-        # Inject reasoning-suppression prompt for low/medium effort
+        # Inject reasoning-suppression prompt for low/medium effort, only on a model that
+        # reasons. On any other model there is no reasoning to bound: the sentence only adds
+        # input tokens to every request, and "do not skip any step" asks a chat model to
+        # write its steps out (backlog #192: an answer twice as long, cut off before the
+        # number it was asked for). Every G12 dataset routes to a reasoning model.
         suppression_prompts = cfg.get("reasoning_suppression_prompts", {})
-        suppression = suppression_prompts.get(effort) if suppression_prompts else None
+        suppression = (suppression_prompts.get(effort)
+                       if suppression_prompts and reasons else None)
         if suppression:
             ctx.messages = _inject_suppression(ctx.messages, suppression)
             logger.debug(

@@ -336,7 +336,7 @@ Developer application sends `POST /v1/chat/completions` with `Authorization: Bea
 **G12: Reasoning Budget** (`g12_reasoning_budget.py`)
 - Config-driven effort levels mapped to provider-specific params:
   - OpenAI o1/o3: `reasoning_effort`; Anthropic: `thinking.budget_tokens`; Gemini: `thinking_config`
-- Optional reasoning-suppression prompt injected at low/medium effort
+- Optional reasoning-suppression prompt injected at low/medium effort, on models that reason only
 
 **G13: Batch Processing** (`g13_batch.py`)
 - TOON: arrays of uniform objects in user messages rewritten as a compact table, only where

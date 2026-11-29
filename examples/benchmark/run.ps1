@@ -99,6 +99,22 @@ if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Die "Docker not f
 docker info *> $null
 if ($LASTEXITCODE -ne 0) { Die "Docker daemon not running. Start Docker Desktop and retry." }
 
+# The compose files the running proxy was started from. `up`/`build` with the base file
+# alone would replace a commercial-stack proxy (docker-compose.commercial.yml) with the
+# OSS image. `restart` and `exec` need no files: they act on the running containers.
+$ComposeFiles = @('-f', 'docker-compose.yml')
+# Read as JSON: Windows PowerShell strips the inner double quotes of a --format template
+# on the way to docker, so `index .Config.Labels "..."` would never match.
+$runningFiles = ''
+$labelsJson = (docker inspect token-opt-proxy --format '{{json .Config.Labels}}' 2>$null) -join ''
+if ($LASTEXITCODE -eq 0 -and $labelsJson) {
+    $runningFiles = [string](($labelsJson | ConvertFrom-Json).'com.docker.compose.project.config_files')
+}
+if ($runningFiles -match 'docker-compose\.commercial\.yml' -and (Test-Path 'docker-compose.commercial.yml')) {
+    $ComposeFiles += @('-f', 'docker-compose.commercial.yml')
+    Info "the running stack is the commercial one; keeping it (docker-compose.commercial.yml)"
+}
+
 # 2. Proxy config - create from template on first run --------------------------
 if (-not (Test-Path "config/config.yaml")) {
     if (-not (Test-Path "config/config.yaml.template")) { Die "config/config.yaml.template is missing." }
@@ -174,14 +190,14 @@ try {
     $before = Get-ProxyStartedAt
     if ($rebuild) {
         Info "building + (re)starting stack (docker compose up -d --build)..."
-        docker compose up -d --build
+        docker compose @ComposeFiles up -d --build
         if ($LASTEXITCODE -ne 0) { Die "docker compose up failed. Try: bash scripts/local/deploy-local.sh" }
     } else {
         Info "building the proxy image from your checkout (cached no-op if unchanged)..."
-        docker compose build --quiet proxy
+        docker compose @ComposeFiles build --quiet proxy
         if ($LASTEXITCODE -ne 0) { Info "WARNING: proxy image build failed - measuring the EXISTING image, which may not match your checkout." }
         Info "starting stack (docker compose up -d)..."
-        docker compose up -d
+        docker compose @ComposeFiles up -d
         if ($LASTEXITCODE -ne 0) { Die "docker compose up failed. Try: bash scripts/local/deploy-local.sh" }
     }
     Info "waiting for proxy health..."
