@@ -5,6 +5,7 @@ GDPR erase tried the tenant's document bucket and answered 503 "incomplete" (fai
 correctly), and key lookups tried Secret Manager. GCP deploys set it themselves."""
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO = Path(__file__).resolve().parents[3]
@@ -24,7 +25,15 @@ def test_the_local_proxy_gets_no_gcp_project():
     assert not [v for v in GCP_VARS if v in env]
 
 
+def _needs(path):
+    # The commercial override and the erase code are in the private repo only; the public
+    # checkout (and its CI) has neither.
+    if not (REPO / path).exists():
+        pytest.skip(f"{path} is not in this checkout (commercial)")
+
+
 def test_the_commercial_override_adds_none_either():
+    _needs("docker-compose.commercial.yml")
     env = _environment("docker-compose.commercial.yml")
     assert not [v for v in GCP_VARS if v in env]
 
@@ -32,5 +41,6 @@ def test_the_commercial_override_adds_none_either():
 def test_the_proxy_still_reads_it_on_gcp():
     # The fix is in the local config only: the erase keeps failing closed when a project is
     # set without credentials, which on GCP would mean a broken deploy.
+    _needs("src/proxy/api/tenant_provisioning.py")
     src = (REPO / "src/proxy/api/tenant_provisioning.py").read_text(encoding="utf-8")
     assert 'os.getenv("GCP_PROJECT_ID")' in src
