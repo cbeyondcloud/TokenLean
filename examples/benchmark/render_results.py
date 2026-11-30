@@ -55,9 +55,12 @@ GROUP_NAMES = {
     "G12": "Reasoning budget", "G25": "Adaptive reasoning", "G20": "Prompt optimiser",
     "G09": "Context schema", "G11": "Output format", "G02": "Template registry",
 }
-# Not a traffic mix: the same requests sent over and over, to show the cache lever. Listed,
-# never ranked.
-INSTRUMENT_SLICES = ("cache",)
+# Listed, never ranked. The repeated-question burst is not a mix of traffic. The live tool
+# loop's check compares only which tools were called, so it cannot meet the rule every
+# ranked row meets.
+INSTRUMENT_SLICES = ("cache", "agentic")
+UNRANKED_WHY = {"cache": "an instrument, not a mix of traffic",
+                "agentic": "its check compares tool names only"}
 # Groups that are on in the default config. Anything else needs an opt-in.
 DEFAULT_ON = {"G01", "G05", "G06", "G08", "G10", "G14", "G16", "G19", "G21", "G22"}
 CANNOT_FIRE = {
@@ -100,6 +103,8 @@ def unpublishable(traj: dict | None, full: dict | None) -> list:
             why.append(f"recorded sessions: {label}")
     if full is not None and not (full.get("meta") or {}).get("complete", True):
         why.append("the existing-workloads run is incomplete")
+    if full is not None and (full.get("meta") or {}).get("held_rule") != "verified-v2":
+        why.append("the existing-workloads file was written under an older held rule")
     return why
 
 
@@ -138,7 +143,7 @@ def scenario_rows(traj: dict | None, full: dict | None) -> list:
                     "scenario": label, "profile": profile or slice_name, "dataset": dataset,
                     "config": "default", "requests": b.get("b_calls", 0), "sessions": None,
                     "median_prompt": None, "raw": b.get("token_saving_pct"),
-                    "held": b.get("token_saving_held_pct", b.get("token_saving_pct")),
+                    "held": b.get("token_saving_held_pct"),     # never the raw figure
                     "held_range": "single pass", "ci": "n/a",
                     "regress": round(100.0 * regressed / checked, 1) if checked else None,
                     "graded": checked, "noise": None, "noise_n": 0,
@@ -146,6 +151,7 @@ def scenario_rows(traj: dict | None, full: dict | None) -> list:
                     "cost_ca": b.get("cost_saving_cache_aware_pct"),
                     "check": "tool trajectory" if slice_name == "agentic" else "facts",
                     "instrument": slice_name in INSTRUMENT_SLICES,
+                    "unranked_why": UNRANKED_WHY.get(slice_name, ""),
                     "complete": bool((full.get("meta") or {}).get("complete", True)),
                     "stable": None, "run": f"existing workloads ({prov})", "passes": 1,
                 })
@@ -208,7 +214,8 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str,
     L.append("**Quality-held saving** is the figure to quote. A request counts its saving only "
              "when a quality check ran on it and passed; a failed or unchecked request counts none. "
              "A request where the proxy used more tokens counts in full, as a loss. The raw saving "
-             "is shown beside it. The same rule applies to every row.")
+             "is shown beside it. Every ranked row follows this rule; rows whose check cannot "
+             "are listed without a rank.")
     L.append("")
     L.append("## What these numbers do not show")
     L.append("")
@@ -240,10 +247,9 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str,
                  f"{r['dataset']} |")
     L.append("")
     if instruments:
-        L.append("Not ranked, because it is an instrument and not a mix of traffic: "
-                 + "; ".join(f"{r['scenario']} ({r['run']}): raw {_f(r['raw'])}, quality-held "
-                             f"{_f(r['held'])} over {r['requests']} requests"
-                             for r in instruments) + ".")
+        L.append("Not ranked: " + "; ".join(
+            f"{r['scenario']} ({r['run']}), because {r['unranked_why']}: raw {_f(r['raw'])} "
+            f"over {r['requests']} requests" for r in instruments) + ".")
         L.append("")
     L.append("Reading the columns: *Across passes* is the lowest and highest of the proxy "
              "passes (the bold figure is their median). *95% interval* resamples whole sessions. "

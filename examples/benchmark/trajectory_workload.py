@@ -168,13 +168,21 @@ def _norm(value) -> str:
     return " ".join(json.dumps(value, sort_keys=True).split())
 
 
+def _norm_args(args) -> str:
+    """The whole argument set, with a trailing slash on a path ignored."""
+    return _norm({k: (v.rstrip("/") if k.lower() in _PATH_KEYS and isinstance(v, str) else v)
+                  for k, v in (args or {}).items()})
+
+
 def compare(x: dict, y: dict, tools: list):
     """Is next step ``x`` the same as ``y``?  True, False, or None.
 
-    True and False are decided by rule. None means the rule has nothing to compare and only
-    reading the two steps can tell: two text replies that are not identical, or the same
-    tool whose arguments name no file or record (a shell command, a search, a thought) and
-    differ. Nothing is ever passed because there was nothing to check."""
+    True and False are decided by rule: True only for identical steps; False for a
+    different tool, a different file or record, or a tool call against a reply. None means
+    only reading the two steps can tell: two replies that are not identical, or the same
+    tool on the same file or record whose other arguments differ (different items to
+    exchange, different text to write, a different shell command). Nothing is ever passed
+    because there was nothing to check, and a matching id never excuses the rest."""
     if not usable(x) or not usable(y):
         return False
     if bool(x.get("tool")) != bool(y.get("tool")):
@@ -183,14 +191,9 @@ def compare(x: dict, y: dict, tools: list):
         return True if " ".join(x["content"].split()) == " ".join(y["content"].split()) else None
     if x["tool"] != y["tool"]:
         return False
-    px, py = primary_args(x, tools), primary_args(y, tools)
-    if px != py:
+    if primary_args(x, tools) != primary_args(y, tools):
         return False
-    if _norm(x.get("args")) == _norm(y.get("args")):
-        return True
-    # The arguments differ. A matching file path or record id settles it; a sub-command
-    # alone ("view", "str_replace") does not say what the call acts on.
-    return True if set(px) - {"command"} else None
+    return True if _norm_args(x.get("args")) == _norm_args(y.get("args")) else None
 
 
 def history_text(messages: list) -> str:
@@ -261,7 +264,10 @@ def grade_next_action(cand: dict, direct: dict, recorded: dict, tools: list,
             return _graded(True, "rule", f"matches {name}")
     if any(same is None for _name, same in results):
         if same_verdict is None:
-            return _ungraded("needs a judge and has no verdict", needs_judge=True)
+            g = _ungraded("needs a judge and has no verdict", needs_judge=True)
+            # Only these: a reference the rule already ruled different is not offered.
+            g["judge_refs"] = [name for name, same in results if same is None]
+            return g
         return _graded(bool(same_verdict), "judge",
                        "judge: same step" if same_verdict else "judge: a different step")
     return _graded(False, "rule", f"different step: {cand.get('tool') or 'answer'} vs "
@@ -637,10 +643,19 @@ def _judge_call(system: str, user: str, model: str, api_key: str, base: str, htt
         return None, 0, 0
 
 
-def render_action(action: dict) -> str:
+# A step longer than this is not sent for a "same step?" verdict: a judge shown a cut step
+# could not see a difference past the cut, so the request stays ungraded instead.
+JUDGE_STEP_CHARS = 12000
+
+
+def full_action(action: dict) -> str:
     if action.get("tool"):
-        return f"TOOL CALL {action['tool']}({json.dumps(action.get('args') or {})[:1500]})"
-    return (action.get("content") or "")[:1500]
+        return f"TOOL CALL {action['tool']}({json.dumps(action.get('args') or {})})"
+    return action.get("content") or ""
+
+
+def render_action(action: dict, limit: int = 1500) -> str:
+    return full_action(action)[:limit]
 
 
 def _recent_context(messages: list, chars: int = 1800) -> str:
@@ -797,6 +812,13 @@ def run(args, prices: dict, env: dict) -> int:
                       if direct_base else None)
         if not ab.wait_for_health(args.proxy_url.rstrip("/") + "/health", time.time() + 180.0):
             return ab._fail("nothing answered the proxy's /health; nothing was measured")
+        judge_model = os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini")
+        if os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_KEY_OPENAI"):
+            try:
+                ab.price(judge_model, 0, 0, prices)
+            except KeyError as exc:
+                return ab._fail(f"judge model: {exc.args[0]} An unpriced judge would never "
+                                "count toward the spend cap")
         usage_before = openrouter_usage(env, ab.httpx)
         required = REQUIRED_GROUPS.get(config)
         x_controls = {"x_no_cache": True, "x_jit_retrieval": False}
@@ -914,7 +936,8 @@ def run(args, prices: dict, env: dict) -> int:
         # The model the direct arm actually called, as the run log records it.
         "model": ", ".join(sorted({c["model"] for k, c in state.calls.items()
                                    if k[0] == "A" and c.get("model")})) or "unknown",
-        "judge_model": os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini"),
+        "judge_model": ", ".join(sorted({c["model"] for k, c in state.calls.items()
+                                         if k[0] == "J" and c.get("model")})) or None,
         "spend_usd": round(state.spent, 6),
         "stopped_at_cap": state.capped,
         "errored": state.errors, "abort": state.abort,
@@ -974,16 +997,20 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
                                      f"{req['gold_answer']}\n\nRESPONSE:\n{c.get('content') or ''}"))
                     continue
                 if (which != "A:0" and direct is not None
-                        and not state.have(("J", "same", which, label))
-                        and grade_next_action(parse_action(c), parse_action(direct),
-                                              req["recorded"], req["tools"],
-                                              history).get("needs_judge")):
-                    refs = f"REFERENCE 1:\n{render_action(parse_action(direct))}"
-                    if req["recorded"] is not None:
-                        refs += f"\n\nREFERENCE 2:\n{render_action(parse_action(req['recorded']))}"
-                    jobs.append(("same", which, label, _SAME_PROMPT,
-                                 f"RECENT CONTEXT:\n{_recent_context(req['messages'])}\n\n"
-                                 f"{refs}\n\nCANDIDATE:\n{render_action(parse_action(c))}"))
+                        and not state.have(("J", "same", which, label))):
+                    pre = grade_next_action(parse_action(c), parse_action(direct),
+                                            req["recorded"], req["tools"], history)
+                    if pre.get("needs_judge"):
+                        named = {"direct arm": parse_action(direct),
+                                 "recorded step": parse_action(req["recorded"])}
+                        steps = [named[n] for n in pre["judge_refs"]] + [parse_action(c)]
+                        if max(len(full_action(a)) for a in steps) <= JUDGE_STEP_CHARS:
+                            refs = "\n\n".join(
+                                f"REFERENCE {i}:\n{full_action(a)}"
+                                for i, a in enumerate(steps[:-1], 1))
+                            jobs.append(("same", which, label, _SAME_PROMPT,
+                                         f"RECENT CONTEXT:\n{_recent_context(req['messages'])}"
+                                         f"\n\n{refs}\n\nCANDIDATE:\n{full_action(steps[-1])}"))
                 if (sampled and which in ("A:0", f"B:{config}:1")
                         and not state.have(("J", "action", which, label))):
                     jobs.append(("action", which, label, _ACTION_PROMPT,
@@ -996,19 +1023,24 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
         if not state.may_spend():
             return
         parsed, pt, ct = _judge_call(system, user, model, api_key, base, httpx)
-        if parsed is None:
-            return
-        rec = {"arm": "J", "kind": kind, "which": which, "label": label,
+        rec = {"arm": "J", "kind": kind, "which": which, "label": label, "model": model,
                "cost": _judge_cost(model, pt, ct, prices)}
-        try:
-            if kind in ("gold", "same"):
-                field = "correct" if kind == "gold" else "same"
-                if not isinstance(parsed.get(field), bool):
-                    return                      # "false" as a string must not read as true
+        valid = isinstance(parsed, dict)
+        if valid and kind in ("gold", "same"):
+            field = "correct" if kind == "gold" else "same"
+            valid = isinstance(parsed.get(field), bool)     # "false" must not read as true
+            if valid:
                 rec[field] = parsed[field]
-            else:
+        elif valid:
+            try:
                 rec["score"] = int(round(float(parsed.get("score"))))
-        except (TypeError, ValueError):
+            except (TypeError, ValueError):
+                valid = False
+        if not valid:
+            if rec["cost"]:
+                # Billed but unusable: counted toward the spend, under its own key, so the
+                # question stays unanswered and a re-run may ask it again.
+                state.record({**rec, "kind": f"unusable-{kind}-{time.time_ns()}"})
             return
         state.record(rec)
 
@@ -1020,10 +1052,7 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
 
 def _judge_cost(model: str, pt: int, ct: int, prices: dict) -> float:
     import run_ab as ab
-    try:
-        return ab.price(model, pt, ct, prices)
-    except KeyError:
-        return 0.0     # an unpriced judge model: its spend shows up in the reconciliation
+    return ab.price(model, pt, ct, prices)     # an unpriced judge is refused before the run
 
 
 # --------------------------------------------------------------------------- #

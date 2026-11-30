@@ -57,6 +57,8 @@ request made more than one (`_token_opt.provider_calls`), and the benchmark sums
 priced all input at list price, ignoring the provider's cached-input discount that the direct arm
 earns in an agent session; a second column, `cost_saving_cache_aware_pct`, now shows it. Both
 changes can only lower or leave flat the benchmark's figures. Single-call responses are unchanged.
+The held figure now counts a saving only where the proxy's own answer was checked and found right,
+and a response with no billed token count stops the run as incomplete instead of counting as zero.
 
 ## 2026-11-29
 

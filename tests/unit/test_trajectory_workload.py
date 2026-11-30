@@ -152,7 +152,7 @@ def _pair(a_cached, b_cached, graded=False, passed=True, a_prompt=1000, b_prompt
                   "cost": run_ab.price("gpt-4o-mini", a_prompt, 10, PRICES), "cost_cache_aware": a_ca},
             "b": {"prompt_tokens": b_prompt, "completion_tokens": 10, "cache_hit": False,
                   "cost": run_ab.price("gpt-4o-mini", b_prompt, 10, PRICES), "cost_cache_aware": b_ca},
-            "facts": {"graded": graded, "passed": passed}}
+            "facts": {"graded": graded, "passed": passed, "verified": passed}}
 
 
 def test_bucket_reports_cache_aware_saving_only_when_both_arms_have_it():
@@ -341,6 +341,45 @@ EDITOR = [{"type": "function", "function": {"name": "str_replace_editor", "param
 def _act(name, **args):
     return tw.parse_action({"content": "", "tool_calls": [
         {"id": "x", "function": {"name": name, "arguments": json.dumps(args)}}]})
+
+
+def test_a_matching_id_or_path_does_not_excuse_other_arguments():
+    """The right order id with the wrong items to exchange must not pass by rule."""
+    right = _act("exchange_items", order_id="#W1", item_ids=["1", "2"])
+    wrong = _act("exchange_items", order_id="#W1", item_ids=["9"])
+    assert tw.compare(wrong, right, []) is None
+    a = _act("str_replace_editor", command="create", path="/w/a.py", file_text="x = 1")
+    b = _act("str_replace_editor", command="create", path="/w/a.py", file_text="import os")
+    assert tw.compare(b, a, EDITOR) is None and tw.compare(a, a, EDITOR) is True
+    g = tw.grade_next_action(wrong, right, None, [], "")
+    assert not g["graded"] and g["needs_judge"] and tw.held(1000, 10, g) == 1000
+
+
+def test_the_judge_is_offered_only_the_references_the_rule_could_not_decide():
+    cand = _act("execute_bash", command="ls")
+    direct = _act("str_replace_editor", command="view", path="/a")     # rule: different tool
+    recorded = {"content": "", "tool_calls": [{"id": "r", "function": {
+        "name": "execute_bash", "arguments": json.dumps({"command": "ls -la"})}}]}
+    g = tw.grade_next_action(cand, direct, recorded, EDITOR, "")
+    assert g["judge_refs"] == ["recorded step"]
+
+
+def test_a_step_too_long_to_show_whole_stays_ungraded(harness, monkeypatch):
+    tmp, _, state = harness
+    asked = []
+    monkeypatch.setattr(tw, "JUDGE_STEP_CHARS", 20)
+    monkeypatch.setattr(tw, "_judge_call", lambda *a: (asked.append(1), ({"same": True}, 1, 1))[1])
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    state["b_order"] = "W9-" + "z" * 40          # a different id: the rule fails it, no judge
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0
+    assert asked == []
+
+
+def test_an_unpriced_judge_is_refused_before_any_spend(harness, monkeypatch):
+    tmp, counts, _ = harness
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    monkeypatch.setenv("QUALITY_JUDGE_MODEL", "some/unpriced-judge")
+    assert tw.run(_args(tmp / "run"), PRICES, ENV) == 1 and counts == {"a": 0, "b": 0}
 
 
 def test_same_tool_same_file_matches_and_other_file_does_not():
@@ -689,10 +728,14 @@ def test_a_verdict_that_is_not_a_boolean_is_not_recorded(harness, monkeypatch):
         s["profile"] = "traj_longmem"
         s["gold_answer"] = "5"
     tw.DATASET.write_text("\n".join(json.dumps(s) for s in sessions) + "\n", encoding="utf-8")
-    monkeypatch.setattr(tw, "_judge_call", lambda *a: ({"correct": "false"}, 10, 2))
-    monkeypatch.setenv("OPENAI_API_KEY", "x")
-    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0
-    assert not [k for k in tw.load_calls(tmp / "run" / "calls.jsonl") if k[0] == "J"]
+    for reply in ({"correct": "false"}, ["not", "an", "object"], None):
+        monkeypatch.setattr(tw, "_judge_call", lambda *a, r=reply: (r, 1000, 2))
+        monkeypatch.setenv("OPENAI_API_KEY", "x")
+        assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0
+    judged = [c for k, c in tw.load_calls(tmp / "run" / "calls.jsonl").items() if k[0] == "J"]
+    # No verdict is recorded, but every billed call is counted toward the spend.
+    assert judged and all(c["kind"].startswith("unusable-") and c["cost"] > 0 for c in judged)
+    assert _results(tmp)["scenarios"][0]["held_saving_pct"]["median"] == 0.0
 
 
 @pytest.mark.parametrize("direct, proxy", [("openrouter/x/model-a", "openrouter/x/model-b"),
@@ -796,15 +839,15 @@ def test_results_table_lists_every_row_ranked_including_losses():
 def _full_with_cache_burst(complete=True):
     bucket = {"token_saving_pct": 90.0, "token_saving_held_pct": 90.0, "cost_saving_pct": 90.0,
               "b_calls": 500, "facts_checked": 50, "facts_regressed": 0}
-    return {"meta": {"complete": complete},
+    return {"meta": {"complete": complete, "held_rule": run_ab.HELD_RULE},
             "results": {"openai": {"cache": {"total": bucket, "by_profile": {}}}}}
 
 
 def test_the_repeated_question_instrument_is_listed_but_not_ranked():
     md = render_results.render(_traj_report(), _full_with_cache_burst(), "abc", "2026-12-01")
-    table = md[md.index("| # | Scenario"):md.index("Not ranked,")]
+    table = md[md.index("| # | Scenario"):md.index("Not ranked:")]
     assert "Repeated questions" not in table and "| 1 | " in table
-    assert "Not ranked, because it is an instrument" in md and "raw 90.0%" in md
+    assert "Not ranked: " in md and "an instrument, not a mix of traffic" in md and "raw 90.0%" in md
     assert "Budget-driven history compaction (G26" in md            # said, not silently absent
 
 
@@ -826,6 +869,35 @@ def test_incomplete_or_unstable_results_are_not_publishable(tmp_path, monkeypatc
     assert render_results.main() == 2 and not out.exists()
     monkeypatch.setattr(sys, "argv", argv + ["--draft"])
     assert render_results.main() == 0 and "DRAFT, NOT FOR PUBLICATION" in out.read_text(encoding="utf-8")
+
+
+def test_the_live_tool_loop_is_not_ranked_because_it_compares_tool_names_only():
+    full = _full_with_cache_burst()
+    full["results"]["openai"]["agentic"] = {"total": dict(
+        full["results"]["openai"]["cache"]["total"], token_saving_pct=15.0), "by_profile": {}}
+    md = render_results.render(_traj_report(), full, "abc", "2026-12-01")
+    assert "tool names only" in md and "Live tool loop" not in md[md.index("| # | Scenario"):md.index("Not ranked:")]
+
+
+def test_an_older_results_file_is_never_shown_as_quality_held():
+    full = _full_with_cache_burst()
+    del full["meta"]["held_rule"]
+    assert any("older held rule" in w for w in render_results.unpublishable(None, full))
+    full["results"] = {"openai": {"cold": {"by_profile": {"rag": {
+        "token_saving_pct": 40.0, "cost_saving_pct": 1.0, "b_calls": 3,
+        "facts_checked": 3, "facts_regressed": 0}}}}}
+    row = render_results.scenario_rows(None, full)[0]
+    assert row["raw"] == 40.0 and row["held"] is None          # unreported, not the raw figure
+
+
+def test_a_fact_both_arms_miss_holds_no_saving():
+    item = {"expected_facts": ["berlin"]}
+    both_wrong = run_ab.relative_facts_gate(item, "Paris.", "Madrid.")
+    assert both_wrong["passed"] and not both_wrong["verified"]
+    rec = _pair(None, None, graded=True)
+    rec["facts"] = both_wrong
+    assert run_ab.aggregate([rec])["openai"]["cold"]["total"]["token_saving_held_pct"] == 0.0
+    assert run_ab.relative_facts_gate(item, "Berlin.", "Berlin, yes.")["verified"]
 
 
 def test_technique_table_names_groups_that_could_not_fire():

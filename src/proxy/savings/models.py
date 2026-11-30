@@ -204,7 +204,9 @@ class SavingsRecord:
             metadata["cache_share_of_bill_pct"] = share
         # Only when the request really did pay for more than one provider call — an
         # absent pair means the ordinary one call, not an unknown.
-        if self.provider_call_count > 1:
+        # A lone SIDE call is disclosed too: it means the served call was not recorded,
+        # and a client adding up its bill would otherwise miss the side call entirely.
+        if self.provider_call_count > 1 or any(c.get("side") for c in self.provider_calls):
             metadata["provider_call_count"] = self.provider_call_count
             metadata["provider_call_prompt_tokens"] = self.provider_call_prompt_tokens
             if self.provider_calls:

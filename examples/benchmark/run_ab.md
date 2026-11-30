@@ -303,10 +303,11 @@ a session is a new request.
 
 - *Next step* (tool-using sessions): the proxy arm passes when its step is the same as the direct
   arm's or the recorded one. A rule decides what it can: a different tool, a different file or
-  record, or a tool call where a reply was expected fails; the same file or record, or identical
-  steps, pass. Where there is nothing to compare (two differently worded replies, or the same tool
-  with arguments naming no file or record, such as a shell command or a search), a model judge
-  reads both and says whether they take the same step. A request with no verdict is **ungraded**.
+  record, or a tool call where a reply was expected fails; only identical steps pass. Everything
+  else (two differently worded replies, or the same tool on the same file or record with other
+  arguments that differ, such as other items or other text to write) goes to a model judge, which
+  sees only the references the rule could not decide and says whether it is the same step. A
+  request with no verdict, or with a step too long to show the judge whole, is **ungraded**.
   An edit that replaces text the session never showed fails, unless the direct arm did the same.
   Only requests where the direct arm returned a usable step are graded.
 - *Gold answer* (LongMemEval): a judge marks each arm's answer against the dataset's answer. The
@@ -325,8 +326,10 @@ The raw saving is shown beside it. `--passes N` repeats the proxy arm; the media
 the lowest and highest pass and a 95% interval from resampling whole sessions.
 
 The renderer refuses to write results that are incomplete, hit the spend cap, or whose passes
-differ by more than 2 points (`--draft` writes them labelled as a draft). The repeated-question
-burst is listed outside the ranking: it is an instrument for the cache lever, not a mix of traffic.
+differ by more than 2 points (`--draft` writes them labelled as a draft). Two rows are listed
+without a rank: the repeated-question burst (an instrument for the cache lever) and the live tool
+loop (its check compares tool names only). On the existing workloads a saving is held only where
+the proxy's own answer holds every expected fact.
 
 **Limits, stated on every result.** Matching the next step does not show the task would still be
 solved end to end. With a few spaced checkpoints the direct arm re-reads less of its own previous

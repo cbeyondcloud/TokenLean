@@ -44,6 +44,8 @@ from run_benchmark import check_facts  # noqa: E402 — reuse the deterministic 
 from run_benchmark import (  # noqa: E402
     _WARMUP_PROSE, never_reached_proxy, wait_for_health, warm_sidecar)
 
+HELD_RULE = "verified-v2"
+
 # A pair that errored is not a measurement. Distinct from 3 (spend cap), which is documented.
 EXIT_INCOMPLETE = 5
 
@@ -354,7 +356,11 @@ def relative_facts_gate(item: dict, ans_a: str, ans_b: str) -> dict:
     missing_a = {json.dumps(x) for x in a["missing"]}
     missing_b = {json.dumps(x) for x in b["missing"]}
     regressed = missing_b - missing_a
-    return {"graded": True, "passed": not regressed,
+    # `passed` is relative (the proxy is not failed for what the direct arm also missed)
+    # and drives the regression report. `verified` is stricter: the proxy's own answer
+    # holds every expected fact. Only a verified request counts toward the held saving,
+    # so the direct arm failing never earns the proxy one.
+    return {"graded": True, "passed": not regressed, "verified": not missing_b,
             "regressed": [json.loads(x) for x in regressed]}
 
 
@@ -733,9 +739,9 @@ def _blank():
             # `b_cost` / `cost_saving_pct` stay list-price, exactly as calibrated.
             "a_cost_cache_aware": 0.0, "b_cost_cache_aware": 0.0, "cache_aware_pairs": 0,
             # Proxy-arm prompt tokens as they count toward the quality-held saving: a
-            # request counts its saving only when a check ran on it and passed (the same
-            # rule as the recorded-session workload). The ranked results table uses this;
-            # `b_prompt` / `token_saving_pct` are unchanged.
+            # request counts its saving only when the proxy's own answer was checked and
+            # found right (`verified`). The ranked results table uses this; `b_prompt` /
+            # `token_saving_pct` are unchanged. A request that cost more always counts.
             "b_prompt_held": 0,
             # (profile, label) pairs already counted toward facts_checked. Internal to
             # aggregation; _finalize strips it before anything is serialised.
@@ -796,7 +802,8 @@ def _accumulate(bucket, rec):
             bucket[f"{arm}_{half}_n"] += 1
             if val:
                 bucket[f"{arm}_{half}"] += int(val)
-    _held = rec["facts"]["graded"] and rec["facts"]["passed"]
+    _held = (rec["facts"]["graded"] and rec["facts"]["passed"]
+             and rec["facts"].get("verified", False))
     bucket["b_prompt_held"] += (rec["b"]["prompt_tokens"] if _held else
                                 max(rec["a"]["prompt_tokens"], rec["b"]["prompt_tokens"]))
     a_ca, b_ca = rec["a"].get("cost_cache_aware"), rec["b"].get("cost_cache_aware")
@@ -1516,6 +1523,7 @@ def main() -> int:
                     if pa is not None:  # regression = A passed the tests but B did not
                         exec_regressed = pa and not pb
                         facts = {"graded": True, "passed": not exec_regressed,
+                                 "verified": bool(pb),
                                  "exec": {"direct": pa, "proxy": pb},
                                  # collect_regressions/QUALITY print read `regressed` —
                                  # without it an exec failure renders an empty 'dropped:'
@@ -1566,6 +1574,8 @@ def main() -> int:
         "spend_total_usd": round(spend.total(), 6),
         "stopped_at_cap": stopped_at_cap,
         "workload": args.workload,
+        # Which rule `token_saving_held_pct` was computed by; the renderer refuses others.
+        "held_rule": HELD_RULE,
         "mode": args.mode,
         # Which SIDE of the two-sided prose figure this artifact is. Neither side is
         # quotable alone, so the file has to say which one it holds.
