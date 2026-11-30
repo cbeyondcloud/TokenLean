@@ -294,6 +294,34 @@ class TestG16RelevanceToolSelection:
         assert "get_user_profile" in _tool_names(ctx_a.params["tools"])
         assert "get_user_profile" in _tool_names(ctx_b.params["tools"])
 
+    async def test_relevance_matches_camel_case_tool_names(self, make_ctx):
+        """Backlog #195: `startEngine` was one token, `startengine`, which no request contains,
+        so it scored zero and was pruned first while the user asked to "start the engine"
+        (public A/B benchmark, multi_turn_base_52: the call the episode needed never came)."""
+        tools = [
+            {"type": "function", "function": {"name": "lockDoors", "description": "Lock or unlock doors."}},
+            {"type": "function", "function": {"name": "activateParkingBrake", "description": "Set the brake."}},
+            {"type": "function", "function": {"name": "check_tire_pressure", "description": "Tyres."}},
+            {"type": "function", "function": {"name": "set_navigation", "description": "Navigate."}},
+            {"type": "function", "function": {"name": "startEngine", "description": "Ignition mode."}},
+        ]
+        ctx = make_ctx([{"role": "user", "content": "Please start the engine so I can check the fuel."}],
+                       params={"tools": tools})
+        from middleware.g16_agent_arch import G16AgentArch
+        ctx = await G16AgentArch().process_request(ctx)
+        assert "startEngine" in _tool_names(ctx.params["tools"])
+
+    @pytest.mark.parametrize("name, words", [
+        ("startEngine", {"start", "engine"}),
+        ("displayCarStatus", {"display", "car", "status"}),
+        ("HTTPServer", {"http", "server"}),
+        ("get_user_profile", {"get", "user", "profile"}),
+        ("getHTTPStatus_v2", {"get", "http", "status", "v2"}),
+    ])
+    def test_tool_names_split_into_words(self, name, words):
+        from middleware.g16_agent_arch import _tokenize
+        assert _tokenize(name) == words
+
     async def test_relevance_respects_cap(self, make_ctx):
         tools = [{"function": {"name": f"tool_{i}", "description": "generic"}} for i in range(9)]
         ctx = make_ctx([{"role": "user", "content": "do something"}], params={"tools": tools})

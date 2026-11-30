@@ -29,10 +29,19 @@ _NAME_TOKEN_WEIGHT = 3.0          # a tool-name token matching the request is th
 _DESC_TOKEN_WEIGHT = 1.0          # description/parameter tokens matter, but less than the name
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
+# camelCase / PascalCase word boundaries: `startEngine` → `start Engine`, `HTTPServer` → `HTTP Server`.
+_CAMEL_LOWER_UPPER = re.compile(r"([a-z0-9])([A-Z])")
+_CAMEL_ACRONYM = re.compile(r"([A-Z]+)([A-Z][a-z])")
 
 
 def _tokenize(text: str) -> set:
-    """Lowercase alphanumeric tokens. `get_user_profile` → {get, user, profile}."""
+    """Lowercase alphanumeric tokens, split at `_` and at camelCase boundaries.
+    `get_user_profile` → {get, user, profile}; `displayCarStatus` → {display, car, status}.
+
+    Without the camelCase split a name like `startEngine` was the single token `startengine`,
+    which no request ever contains, so it scored zero and was pruned first even when the user
+    asked to "start the engine" (backlog #195)."""
+    text = _CAMEL_ACRONYM.sub(r"\1 \2", _CAMEL_LOWER_UPPER.sub(r"\1 \2", text))
     return set(_TOKEN_RE.findall(text.lower().replace("_", " ")))
 
 
