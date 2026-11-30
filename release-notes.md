@@ -62,6 +62,8 @@ and a response with no billed token count stops the run as incomplete instead of
 On recorded sessions the next step must match in every tool call; anything not identical is decided
 by a judge or counts nothing. The live tool loop, checked by tool names only, is no longer ranked.
 `_token_opt.provider_calls` also appears when the only recorded call is a side call.
+Tool-call arguments are compared character for character, so an edit with different indentation is
+not counted as the same step.
 
 ## 2026-11-29
 

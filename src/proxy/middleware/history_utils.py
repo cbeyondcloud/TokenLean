@@ -148,7 +148,7 @@ def history_window_plan(ctx: RequestContext, window: int, compact_pct: Any,
                         summary_input_tokens: int) -> tuple:
     """``(turns, cut, unread)`` for this request's history window, decided ONCE.
 
-    ``turns`` is how many conversation turns the request had when the decision was made,
+    ``turns`` is the roles of the conversation turns the request had when the decision was made,
     ``cut`` how many of the oldest are replaced by a summary, and ``unread`` how many of
     those the summariser is not shown (its input budget keeps the newest part of the
     replaced span). The first caller fixes the decision on ``ctx``; later callers get the

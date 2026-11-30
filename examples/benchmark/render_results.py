@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from trajectory_workload import GRADER_VERSION  # noqa: E402 — the one version of the check
 OUT = HERE / "RESULTS.md"
 
 # The existing workloads, as rows: (slice, profile or None for the slice total, label, source).
@@ -97,7 +100,7 @@ def unpublishable(traj: dict | None, full: dict | None) -> list:
             why.append(f"{s['profile']} [{s['config_arm']}]: passes differ by more than 2 "
                        "points; enlarge the sample or rerun")
     meta = (traj or {}).get("meta") or {}
-    if traj is not None and meta.get("grader") != "next-step-v3":
+    if traj is not None and meta.get("grader") != GRADER_VERSION:
         why.append("the recorded-session results were graded by an older quality check")
     for key, label in (("errored", "calls raised"), ("stopped_at_cap", "the spend cap was hit"),
                        ("abort", "a lever did not fire")):

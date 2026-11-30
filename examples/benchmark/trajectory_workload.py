@@ -48,7 +48,7 @@ STABILITY_SPREAD_POINTS = 2.0
 
 # Version of the quality check. Stored on every judge verdict and in the results: a verdict
 # asked under an older rule is asked again, and older results are not publishable.
-GRADER_VERSION = "next-step-v3"
+GRADER_VERSION = "next-step-v4"
 
 # Scenarios graded on a gold answer instead of the next action.
 GOLD_ANSWER_PROFILES = ("traj_longmem",)
@@ -70,7 +70,8 @@ LIMITS = (
     "same file or record, with edits grounded in text the session has seen. Where there is "
     "no file or record to compare (a shell command, a search, a text reply), a model judge "
     "decides whether it is the same step, and each row shows how many were decided that "
-    "way. It does not show that the task would still be solved end to end.",
+    "way. Where a step makes tool calls, the calls are what is compared, not any text written "
+    "beside them. It does not show that the task would still be solved end to end.",
     "Each session is replayed at a few spaced checkpoints, so the direct arm re-reads less of "
     "its own previous prompt from the provider's cache than a live session would. The "
     "cache-aware cost column therefore still favours the proxy.",
@@ -167,12 +168,14 @@ def primary_args(action: dict, tools: list) -> dict:
         key = k.lower()
         if (key in _PATH_KEYS or key == "id" or key.endswith("_id")
                 or (key == "command" and k in enum_args)):
-            out[key] = " ".join(str(v).split()).rstrip("/")
+            out[key] = str(v).rstrip("/") if key in _PATH_KEYS else str(v)
     return out
 
 
 def _norm(value) -> str:
-    return " ".join(json.dumps(value, sort_keys=True).split())
+    """A canonical form of a tool call's arguments. Every character of every value is
+    kept: indentation changes what an edit does, and spacing what a search finds."""
+    return json.dumps(value, sort_keys=True)
 
 
 def _norm_args(args) -> str:
@@ -248,7 +251,9 @@ def edit_grounding(action: dict, history: str):
              and c["args"]["old_str"].strip()]
     if not edits:
         return None
-    return all(ln.strip() in history
+    # Leading whitespace is kept: an edit whose indentation is not the file's would not
+    # apply. Only trailing whitespace is ignored, and blank lines.
+    return all(ln.rstrip() in history
                for old in edits for ln in old.splitlines() if ln.strip())
 
 

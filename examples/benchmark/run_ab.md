@@ -303,7 +303,8 @@ a session is a new request.
 
 - *Next step* (tool-using sessions): the proxy arm passes when its step is the same as the direct
   arm's or the recorded one. All tool calls of the step are compared, in any order, and a
-  different number of calls is never passed by rule. A rule decides what it can: a different tool, a different file or
+  different number of calls is never passed by rule. Argument values are compared character for
+  character (indentation counts); text written beside a tool call is not compared. A rule decides what it can: a different tool, a different file or
   record, or a tool call where a reply was expected fails; only identical steps pass. Everything
   else (two differently worded replies, or the same tool on the same file or record with other
   arguments that differ, such as other items or other text to write) goes to a model judge, which

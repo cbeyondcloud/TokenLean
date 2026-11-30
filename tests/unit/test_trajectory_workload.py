@@ -419,6 +419,23 @@ def test_the_judge_is_shown_every_call():
     assert "get_reservation" in shown and "cancel_reservation" in shown
 
 
+def test_a_difference_in_spacing_is_a_difference():
+    """Collapsing whitespace passed an edit with broken indentation as identical, and the
+    proxy's own text compression can change spacing."""
+    good = _step(("str_replace_editor", {"command": "str_replace", "path": "/a",
+                                         "old_str": "    return 3.14 * r * r"}))
+    flat = _step(("str_replace_editor", {"command": "str_replace", "path": "/a",
+                                         "old_str": " return 3.14 * r * r"}))
+    assert tw.compare(flat, good, EDITOR) is None
+    assert tw.compare(_step(("execute_bash", {"command": 'grep "a  b"'})),
+                      _step(("execute_bash", {"command": 'grep "a b"'})), EDITOR) is None
+    assert tw.compare(good, good, EDITOR) is True
+    # Grounding: the history indents by four spaces, not eight.
+    deep = _step(("str_replace_editor", {"command": "str_replace", "path": "/a",
+                                         "old_str": "        return 3.14 * r * r"}))
+    assert tw.edit_grounding(good, HISTORY) is True and tw.edit_grounding(deep, HISTORY) is False
+
+
 def test_broken_arguments_are_not_taken_as_identical():
     def raw(text):
         return tw.parse_action({"tool_calls": [{"function": {"name": "x", "arguments": text}}]})
