@@ -1112,13 +1112,31 @@ Prose→schema compaction (Instructor library) with heuristic fallback. **Off by
 | Parameter | Default | Description |
 |---|---|---|
 | `enabled` | `true` | Enable conversation memory management |
-| `sliding_window_turns` | `6` | ⚠ Keep last N turns verbatim (fewer = cheaper, less recent context) |
+| `compact_pct` | `0` | ⚠ How much of a conversation's history may be replaced by a summary: a percentage of the history's tokens, oldest first. `0` sends it as written; `100` replaces everything older than the newest `sliding_window_turns` exchanges. See **History compaction** below. Per-tenant override; portal slider |
+| `sliding_window_turns` | `6` | The newest exchanges, always sent as written whatever `compact_pct` says (so `6` protects 12 messages) |
+| `summary_max_input_tokens` | `8000` | How much of the replaced span the summariser reads, newest part kept; the rest is dropped without being read. `0` = no limit (the summariser then reads the whole span on every request). Operator-only |
 | `memory_query_max_chars` | `400` | How much of the last user message a Mem0 or skills lookup sends. Unset = `MEMORY_QUERY_MAX_CHARS` (default `400`) |
 | `skills_top_k` | `2` | ⚠ Skills retrieved per task |
 | `skills_similarity_threshold` | `0.7` | ⚠ Min score to inject a skill. Unset = `SKILLS_SIMILARITY_THRESHOLD` (default `0.70`) |
 | `skills_qdrant_enabled` | `true` | How skills are looked up in the tenant's skills collection: `true` = a vector search; `false` = G7's hybrid search and reranker |
 | `summary_model` | `gpt-4o-mini` | Cheap model for history summarisation |
 | `mem0_enabled` | `false` | Mem0 long-term memory, through the Mem0 platform API. Needs `MEM0_API_URL` (`https://api.mem0.ai` for Mem0's hosted service) and `MEM0_API_KEY`; the first request logs a warning if either is missing or the mem0ai library did not import. See **Mem0 long-term memory** below |
+
+**History compaction.** On a long conversation G10 can replace the oldest part of the history
+with one summary message of at most 150 tokens. `compact_pct` says how much: the share of the
+history's tokens, counted from the oldest turn, that may be replaced. Never replaced at any
+setting: system messages and the newest `sliding_window_turns` exchanges, and a tool result is
+never separated from the call that produced it (the cut moves back instead). Whatever is
+replaced is no longer sent to the model, and a short summary cannot carry every fact in it: in a
+long-chat test where each question depends on one earlier turn, replacing everything lost the
+answer (see the benchmark notes). It ships at `0`. Raising it saves input tokens on long
+conversations and raises that risk. With `0`, a conversation that outgrows the model's window is
+refused by the provider, as it would be without the proxy, unless budget compaction
+(`G26_context_budget`, off by default) is switched on. **This is not G26's `compact_at_pct` /
+`target_pct`:** those are percentages of the *model window* and act only when a prompt is close to
+overflowing; `compact_pct` is a percentage of the *conversation* and applies to any request long
+enough to have something to replace. Before 2026-12 the behaviour was the equivalent of `100`,
+with a summary written from the 20 oldest replaced turns only.
 
 **Sessions:** a request carrying `session_id` or `x_session_id` (or the `X-Session-ID`
 header) keeps a session summary in Redis. A request that resends the conversation (more

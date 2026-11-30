@@ -114,7 +114,7 @@ class TestSessionState:
                        params={"x_session_id": "s1"})
         ctx.config["groups"]["G10_memory"]["sliding_window_turns"] = window
 
-        async def summarise(history, model, ctx):
+        async def summarise(history, model, ctx, **kw):
             summarised.append([m.get("content") for m in history])
             return f"summary {len(summarised)}"
 

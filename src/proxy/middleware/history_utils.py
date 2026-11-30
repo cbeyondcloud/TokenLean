@@ -7,7 +7,9 @@ being imported across groups:
 
   * ``safe_window_split`` — tool-pairing-aware cut index.
   * ``summarise_turns``   — cheap-model summary of an old conversation span.
-  * ``window_unread_indices`` — the turns a sliding window will drop without the
+  * ``plan_history_compaction`` — how many of the oldest turns a history window set to
+    compact a given share of the conversation will replace with a summary.
+  * ``window_unread_indices`` — the turns that window will drop without the
     summariser ever reading them, for stages that run before the window.
 
 Both were extracted verbatim from ``g10_memory`` (which now alias-imports them),
@@ -22,10 +24,22 @@ from middleware import RequestContext
 
 logger = logging.getLogger(__name__)
 
-# How many of the old turns the sliding-window summariser is shown (the oldest ones).
-# ``summarise_turns`` defaults to it and ``window_unread_indices`` relies on it, so the
-# two cannot drift apart.
+# ``summarise_turns``'s default view: the oldest 20 turns of whatever it is given. Kept for
+# the callers that summarise a short span (session memory); the history window passes its
+# own size budget instead, see ``DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS``.
 WINDOW_SUMMARY_MAX_TURNS = 20
+
+# How much of a conversation's history the history window may replace with a summary, as a
+# percentage of the history's tokens, oldest first. 0 = never; 100 = everything older than
+# the protected newest exchanges. Whatever is replaced is gone from the request, and a short
+# summary cannot carry every fact in it, so the shipped default is the highest level at
+# which test runs showed no quality loss against sending the history whole.
+DEFAULT_COMPACT_PCT = 0
+
+# How much of the replaced span the summariser is shown, newest part first kept. Reading all
+# of it on every request would cost about as many tokens as sending it, so the read is
+# bounded; what falls outside is dropped without being read.
+DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS = 8000
 
 
 def safe_window_split(turns: List[Dict], keep: int) -> int:
@@ -61,29 +75,114 @@ def safe_window_split(turns: List[Dict], keep: int) -> int:
     return start
 
 
-def window_unread_indices(messages: List[Dict], window: int,
-                          summary_reads: int = WINDOW_SUMMARY_MAX_TURNS) -> set:
-    """Indices into ``messages`` of the turns a sliding window of ``window`` exchanges
-    will DROP without the summariser reading them.
+def clamp_compact_pct(value: Any) -> int:
+    """A compaction share as an integer 0..100. Anything unreadable is 0: an unreadable
+    setting must never turn compaction ON."""
+    try:
+        return max(0, min(100, int(float(value))))
+    except (TypeError, ValueError):
+        return 0
 
-    The window keeps the newest ``window * 2`` non-system messages and replaces everything
-    older with a summary written from the first ``summary_reads`` of those older turns.
-    The turns in between are read by nobody: not sent to the model and not shown to the
-    summariser. A stage that runs before the window and pays per message (a compression
-    sidecar call) can skip exactly these and change nothing about what is sent.
 
-    Uses the same cut as the window itself (``safe_window_split``), so it agrees with the
-    window whenever the turn list is unchanged in between. If a later stage does change
-    it, the worst outcome is that a surviving turn was left as the caller wrote it.
+def _turn_tokens(turn: Dict, model: str) -> int:
+    from savings.calculator import count_messages_tokens
+    return count_messages_tokens([turn], model)
+
+
+def plan_history_compaction(messages: List[Dict], window: int, compact_pct: Any,
+                            model: str = "") -> tuple:
+    """Decide what a history window replaces with a summary.
+
+    Returns ``(idx, cut)``: ``idx`` are the positions in ``messages`` of the conversation's
+    turns (everything that is not a system message), oldest first, and ``cut`` is how many
+    of the oldest of them are replaced. ``cut == 0`` means nothing is.
+
+    ``compact_pct`` is the share of the history's tokens that may be replaced, counted from
+    the oldest turn. Three things are never replaced whatever it says: system messages; the
+    newest ``window`` exchanges (``window * 2`` messages); and a tool result is never left
+    without the assistant turn that asked for it, so a cut that would fall between them
+    moves back to keep both. At 100 the cut is the whole span older than the protected
+    newest exchanges.
     """
     idx = [i for i, m in enumerate(messages) if m.get("role") != "system"]
+    pct = clamp_compact_pct(compact_pct)
     keep = int(window) * 2
-    if keep <= 0 or len(idx) <= keep:
-        return set()
-    start = safe_window_split([messages[i] for i in idx], keep)
-    if start == 0:
-        return set()
-    return set(idx[max(0, int(summary_reads)):start])
+    if pct <= 0 or keep <= 0 or len(idx) <= keep:
+        return idx, 0
+    turns = [messages[i] for i in idx]
+    limit = safe_window_split(turns, keep)       # first turn of the protected tail
+    if limit == 0 or pct >= 100:
+        return idx, limit
+    costs = [_turn_tokens(t, model) for t in turns]
+    budget = sum(costs) * pct / 100.0
+    cut = used = 0
+    for cost in costs[:limit]:
+        if used + cost > budget:
+            break
+        used += cost
+        cut += 1
+    while 0 < cut < len(turns) and turns[cut].get("role") == "tool":
+        cut -= 1
+    return idx, cut
+
+
+def summary_read_start(turns: List[Dict], max_input_tokens: int, ctx: RequestContext) -> int:
+    """How many of the OLDEST ``turns`` a summariser with this input budget does not read."""
+    if max_input_tokens <= 0 or not turns:
+        return 0
+    try:
+        from savings.calculator import estimate_tokens
+        model = getattr(ctx, "model", "") or ""
+        costs = [estimate_tokens(_content_to_text(m.get("content")), model) + 4 for m in turns]
+    except Exception:
+        return 0
+    total = sum(costs)
+    start = 0
+    while start < len(turns) - 1 and total > max_input_tokens:
+        total -= costs[start]
+        start += 1
+    return start
+
+
+def history_window_plan(ctx: RequestContext, window: int, compact_pct: Any,
+                        summary_input_tokens: int) -> tuple:
+    """``(turns, cut, unread)`` for this request's history window, decided ONCE.
+
+    ``turns`` is how many conversation turns the request had when the decision was made,
+    ``cut`` how many of the oldest are replaced by a summary, and ``unread`` how many of
+    those the summariser is not shown (its input budget keeps the newest part of the
+    replaced span). The first caller fixes the decision on ``ctx``; later callers get the
+    same one for as long as the conversation still has the same number of turns. That is
+    what lets a stage before the window skip work on unread turns and the window still do
+    exactly what that stage assumed, even though the text in between has been rewritten
+    and would count differently.
+    """
+    messages = ctx.messages
+    n_turns = sum(1 for m in messages if m.get("role") != "system")
+    plan = getattr(ctx, "history_window_plan", None)
+    if plan and plan[0] == n_turns and plan[3:] == (window, clamp_compact_pct(compact_pct),
+                                                    summary_input_tokens):
+        return plan[:3]
+    idx, cut = plan_history_compaction(messages, window, compact_pct,
+                                       getattr(ctx, "model", "") or "")
+    unread = (summary_read_start([messages[i] for i in idx[:cut]], summary_input_tokens, ctx)
+              if cut else 0)
+    ctx.history_window_plan = (n_turns, cut, unread, window, clamp_compact_pct(compact_pct),
+                               summary_input_tokens)
+    return n_turns, cut, unread
+
+
+def window_unread_indices(messages: List[Dict], window: int, compact_pct: Any,
+                          summary_input_tokens: int, ctx: RequestContext) -> set:
+    """Indices into ``ctx.messages`` of the turns the history window will DROP without its
+    summariser reading them: not sent to the model and not shown to the summariser. A stage
+    that runs before the window and pays per message (a compression sidecar call) can skip
+    exactly these and change nothing about what is sent. ``messages`` must be
+    ``ctx.messages``; the decision is the one ``history_window_plan`` fixes on ``ctx``.
+    """
+    _n, _cut, unread = history_window_plan(ctx, window, compact_pct, summary_input_tokens)
+    idx = [i for i, m in enumerate(messages) if m.get("role") != "system"]
+    return set(idx[:unread])
 
 
 def _content_to_text(content: Any) -> str:
@@ -114,19 +213,7 @@ def _fit_turns_to_budget(
     turns: List[Dict], max_input_tokens: int, ctx: RequestContext
 ) -> List[Dict]:
     """Trim ``turns`` from the OLDEST end until it fits ``max_input_tokens``."""
-    if max_input_tokens <= 0 or not turns:
-        return turns
-    try:
-        from savings.calculator import estimate_tokens
-        model = getattr(ctx, "model", "") or ""
-        costs = [estimate_tokens(_content_to_text(m.get("content")), model) + 4 for m in turns]
-    except Exception:
-        return turns
-    total = sum(costs)
-    start = 0
-    while start < len(turns) - 1 and total > max_input_tokens:
-        total -= costs[start]
-        start += 1
+    start = summary_read_start(turns, max_input_tokens, ctx)
     if start:
         logger.debug("summarisation span trimmed to fit budget: dropped %d oldest turns", start)
     return turns[start:]

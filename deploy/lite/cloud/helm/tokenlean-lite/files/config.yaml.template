@@ -1147,7 +1147,20 @@ groups:
   G10_memory:
     enabled: true
     memory_query_max_chars: 400
-    sliding_window_turns: 6
+    sliding_window_turns: 6          # newest exchanges always sent as written, at any compact_pct
+    # How much of a conversation's history may be replaced by a summary: a percentage of
+    # the history's tokens, oldest first. 0 = never (history is sent as written). 100 =
+    # everything older than the newest `sliding_window_turns` exchanges. System messages are
+    # never replaced and a tool result always keeps the turn that asked for it. Whatever is
+    # replaced is gone from the request and a short summary cannot carry every fact in it,
+    # so raise this only for traffic that does not need its early turns back.
+    # NOT the same thing as G26's percentages: those are shares of the MODEL WINDOW and act
+    # only when a prompt is about to overflow; this is a share of the CONVERSATION and
+    # applies to every request long enough to have something to replace.
+    compact_pct: 0
+    summary_max_input_tokens: 8000   # how much of the replaced span the summariser reads (newest
+                                     # part kept); the rest is dropped unread. Reading it all on
+                                     # every request would cost about what sending it costs.
     summary_model: gpt-4o-mini
     skills_enabled: false
     skills_qdrant_enabled: true      # false → G7's hybrid search + reranker, not a vector search

@@ -23,6 +23,17 @@ date changes.
 
 ## 2026-11-30
 
+### You now choose how much conversation history is compacted — Enhancement (OSS + Enterprise)
+The history window replaced everything older than the last 12 messages with a summary of at most
+150 tokens, and on long chats where an answer depends on an early turn, the model lost it. A new
+setting, `G10_memory.compact_pct`, says how much of a conversation may be replaced: 0 to 100
+percent of its history, oldest first. **It ships at 0, so after upgrading, long conversations are
+sent whole**: better recall, more input tokens and higher cost on long chats, and a conversation
+past the model's window is refused by the provider. Set `compact_pct: 100` for the old behaviour,
+now with a summary written from the newest part of what is replaced, not its 20 oldest turns.
+- **OSS:** the setting, per-tenant override, `summary_max_input_tokens`, tool-call-safe cuts.
+- **[Enterprise]:** a slider in the portal's Optimisation Settings — <https://tokenlean.cbeyond.cloud/>
+
 ### Prompt compression no longer works on history the session window is about to drop — Bug fix
 On a long conversation the compression step sent every long assistant message to its sidecar,
 one call each, and the history window that runs next then discarded most of them without anyone
