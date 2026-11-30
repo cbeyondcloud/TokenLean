@@ -59,6 +59,9 @@ earns in an agent session; a second column, `cost_saving_cache_aware_pct`, now s
 changes can only lower or leave flat the benchmark's figures. Single-call responses are unchanged.
 The held figure now counts a saving only where the proxy's own answer was checked and found right,
 and a response with no billed token count stops the run as incomplete instead of counting as zero.
+On recorded sessions the next step must match in every tool call; anything not identical is decided
+by a judge or counts nothing. The live tool loop, checked by tool names only, is no longer ranked.
+`_token_opt.provider_calls` also appears when the only recorded call is a side call.
 
 ## 2026-11-29
 

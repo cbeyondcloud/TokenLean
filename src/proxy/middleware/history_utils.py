@@ -32,8 +32,8 @@ WINDOW_SUMMARY_MAX_TURNS = 20
 # How much of a conversation's history the history window may replace with a summary, as a
 # percentage of the history's tokens, oldest first. 0 = never; 100 = everything older than
 # the protected newest exchanges. Whatever is replaced is gone from the request, and a short
-# summary cannot carry every fact in it, so the shipped default is the highest level at
-# which test runs showed no quality loss against sending the history whole.
+# summary cannot carry every fact in it, so it ships at 0. Raising the default needs test
+# runs showing no quality loss against sending the history whole.
 DEFAULT_COMPACT_PCT = 0
 
 # How much of the replaced span the summariser is shown, newest part first kept. Reading all
@@ -80,7 +80,7 @@ def clamp_compact_pct(value: Any) -> int:
     setting must never turn compaction ON."""
     try:
         return max(0, min(100, int(float(value))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0
 
 
@@ -158,7 +158,9 @@ def history_window_plan(ctx: RequestContext, window: int, compact_pct: Any,
     and would count differently.
     """
     messages = ctx.messages
-    n_turns = sum(1 for m in messages if m.get("role") != "system")
+    # The turns' roles, not just their number: a change of shape means a new decision, so a
+    # cut made for one list can never split a tool call from its result in another.
+    n_turns = tuple(m.get("role") for m in messages if m.get("role") != "system")
     plan = getattr(ctx, "history_window_plan", None)
     if plan and plan[0] == n_turns and plan[3:] == (window, clamp_compact_pct(compact_pct),
                                                     summary_input_tokens):

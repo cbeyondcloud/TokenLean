@@ -97,6 +97,8 @@ def unpublishable(traj: dict | None, full: dict | None) -> list:
             why.append(f"{s['profile']} [{s['config_arm']}]: passes differ by more than 2 "
                        "points; enlarge the sample or rerun")
     meta = (traj or {}).get("meta") or {}
+    if traj is not None and meta.get("grader") != "next-step-v3":
+        why.append("the recorded-session results were graded by an older quality check")
     for key, label in (("errored", "calls raised"), ("stopped_at_cap", "the spend cap was hit"),
                        ("abort", "a lever did not fire")):
         if meta.get(key):

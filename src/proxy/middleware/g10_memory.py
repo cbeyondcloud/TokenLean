@@ -526,9 +526,15 @@ def turns_window_will_drop_unread(ctx: RequestContext) -> set:
 def _window_settings(cfg: Dict) -> Tuple[int, int, int]:
     """(protected newest exchanges, share of the history that may be summarised, how many
     tokens of the summarised span the summariser is shown)."""
+    try:
+        read_budget = int(cfg.get("summary_max_input_tokens", DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS))
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("G10 summary_max_input_tokens is not a number; using the default %d",
+                       DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS)
+        read_budget = DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS
     return (cfg.get("sliding_window_turns", 6),
             _clamp_compact_pct(cfg.get("compact_pct", DEFAULT_COMPACT_PCT)),
-            int(cfg.get("summary_max_input_tokens", DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS)))
+            read_budget)
 
 
 async def _apply_sliding_window(

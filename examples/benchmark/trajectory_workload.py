@@ -46,6 +46,10 @@ JUDGE_FRACTION = 0.20      # share of requests the secondary judge scores
 BOOTSTRAP_RESAMPLES = 2000
 STABILITY_SPREAD_POINTS = 2.0
 
+# Version of the quality check. Stored on every judge verdict and in the results: a verdict
+# asked under an older rule is asked again, and older results are not publishable.
+GRADER_VERSION = "next-step-v3"
+
 # Scenarios graded on a gold answer instead of the next action.
 GOLD_ANSWER_PROFILES = ("traj_longmem",)
 
@@ -114,26 +118,29 @@ _PATH_KEYS = ("path", "file_path", "filepath", "filename", "file")
 
 
 def parse_action(msg) -> dict:
-    """The first tool call (name + decoded arguments) and the text of an assistant turn.
+    """An assistant turn as its tool calls (EVERY one: a step may make several at once) and
+    its text. ``tool`` / ``args`` repeat the first call.
 
     Accepts a recorded assistant message or an arm's result dict; both carry ``content``
-    and ``tool_calls``. Undecodable arguments become an empty dict, which can never match a
-    primary argument."""
+    and ``tool_calls``. Undecodable arguments are kept as written, under ``_raw``, so two
+    different broken calls never look identical."""
     msg = msg or {}
     content = msg.get("content")
     if isinstance(content, list):
         content = "".join(p.get("text", "") for p in content if isinstance(p, dict))
-    tcs = msg.get("tool_calls") or []
-    if not tcs:
-        return {"tool": None, "args": {}, "content": content or ""}
-    fn = (tcs[0] or {}).get("function") or {}
-    args = fn.get("arguments")
-    if isinstance(args, str):
-        try:
-            args = json.loads(args)
-        except ValueError:
-            args = {}
-    return {"tool": fn.get("name") or None, "args": args if isinstance(args, dict) else {},
+    calls = []
+    for tc in msg.get("tool_calls") or []:
+        fn = (tc or {}).get("function") or {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except ValueError:
+                args = {"_raw": args}
+        calls.append({"tool": fn.get("name") or "",
+                      "args": args if isinstance(args, dict) else {"_raw": args}})
+    return {"tool": (calls[0]["tool"] or None) if calls else None,
+            "args": calls[0]["args"] if calls else {}, "calls": calls,
             "content": content or ""}
 
 
@@ -177,23 +184,37 @@ def _norm_args(args) -> str:
 def compare(x: dict, y: dict, tools: list):
     """Is next step ``x`` the same as ``y``?  True, False, or None.
 
-    True and False are decided by rule: True only for identical steps; False for a
-    different tool, a different file or record, or a tool call against a reply. None means
+    All the tool calls of a step are compared, in any order. True and False are decided by
+    rule: True only for identical steps; False for different tools, a different file or
+    record, or a tool call against a reply. A step with a different NUMBER of calls is
+    never passed by rule. None means
     only reading the two steps can tell: two replies that are not identical, or the same
     tool on the same file or record whose other arguments differ (different items to
     exchange, different text to write, a different shell command). Nothing is ever passed
     because there was nothing to check, and a matching id never excuses the rest."""
     if not usable(x) or not usable(y):
         return False
-    if bool(x.get("tool")) != bool(y.get("tool")):
+    xc, yc = x.get("calls") or [], y.get("calls") or []
+    if bool(xc) != bool(yc):
         return False
-    if not x.get("tool"):
+    if not xc:
         return True if " ".join(x["content"].split()) == " ".join(y["content"].split()) else None
-    if x["tool"] != y["tool"]:
+    if len(xc) != len(yc):
+        # Doing less or more at once is not the same step; whether it amounts to it is the
+        # judge's call. Nothing in common at all is simply different.
+        return None if {c["tool"] for c in xc} & {c["tool"] for c in yc} else False
+    if sorted(c["tool"] for c in xc) != sorted(c["tool"] for c in yc):
         return False
-    if primary_args(x, tools) != primary_args(y, tools):
+
+    def targets(calls):
+        return sorted((c["tool"], _norm(primary_args(c, tools))) for c in calls)
+
+    def whole(calls):
+        return sorted((c["tool"], _norm_args(c["args"])) for c in calls)
+
+    if targets(xc) != targets(yc):
         return False
-    return True if _norm_args(x.get("args")) == _norm_args(y.get("args")) else None
+    return True if whole(xc) == whole(yc) else None
 
 
 def history_text(messages: list) -> str:
@@ -222,11 +243,13 @@ def edit_grounding(action: dict, history: str):
     """None when the action is not a string-replace edit; else whether every non-blank line
     of the text it replaces occurs in the session history. An edit that replaces text the
     session never showed is the signature of context lost to compaction."""
-    old = (action.get("args") or {}).get("old_str")
-    if not action.get("tool") or not isinstance(old, str) or not old.strip():
+    edits = [c["args"]["old_str"] for c in action.get("calls") or []
+             if isinstance(c.get("args"), dict) and isinstance(c["args"].get("old_str"), str)
+             and c["args"]["old_str"].strip()]
+    if not edits:
         return None
-    lines = [ln.strip() for ln in old.splitlines() if ln.strip()]
-    return all(ln in history for ln in lines)
+    return all(ln.strip() in history
+               for old in edits for ln in old.splitlines() if ln.strip())
 
 
 def _graded(passed: bool, method: str, reason: str) -> dict:
@@ -307,6 +330,10 @@ def held(a_value: float, b_value: float, grade: dict) -> float:
 # Run log
 # --------------------------------------------------------------------------- #
 def call_key(rec: dict) -> tuple:
+    if rec["arm"] == "J" and rec.get("grader") != GRADER_VERSION:
+        # A verdict asked under another version of the check: kept (it was paid for), never
+        # used, and the question counts as unanswered.
+        return ("J", f"old-{rec.get('kind')}-{rec.get('grader')}", rec.get("which"), rec["label"])
     if rec["arm"] == "A":
         return ("A", rec["rep"], rec["label"])
     if rec["arm"] == "B":
@@ -388,6 +415,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
     by_profile: dict = {}
     for r in reqs:
         by_profile.setdefault(r["profile"], []).append(r)
+    calls = {k: c for k, c in calls.items() if not (k[0] == "J" and str(k[1]).startswith("old-"))}
     verdicts = {(c["which"], c["label"]): c["correct"]
                 for k, c in calls.items() if k[0] == "J" and c.get("kind") == "gold"}
     scores = {(c["which"], c["label"]): c["score"]
@@ -618,7 +646,10 @@ _SAME_PROMPT = (
     "decision and the same facts that matter (granting what a reference refuses, refusing "
     "what it grants, a different amount, id or date, or saying it lacks information a "
     "reference has, are all different). For a tool call: it would find out or change the "
-    "same thing. Different wording alone is not a difference. "
+    "same thing. A step may make several tool calls at once: EVERY call counts, and a "
+    "candidate that leaves out a call, adds one or changes one does not take the same step "
+    "unless the difference changes nothing about what is found out or changed. Different "
+    "wording alone is not a difference. "
     'Respond ONLY compact JSON: {"same": true} or {"same": false}.')
 
 
@@ -636,11 +667,14 @@ def _judge_call(system: str, user: str, model: str, api_key: str, base: str, htt
         resp.raise_for_status()
         data = resp.json()
         usage = data.get("usage") or {}
-        content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
-        return (json.loads(content), int(usage.get("prompt_tokens") or 0),
-                int(usage.get("completion_tokens") or 0))
+        pt, ct = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
     except Exception:  # noqa: BLE001 — an unjudged item stays unjudged, never a guessed verdict
         return None, 0, 0
+    try:
+        content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
+        return json.loads(content), pt, ct
+    except Exception:  # noqa: BLE001 — billed but unreadable: the tokens are still reported
+        return None, pt, ct
 
 
 # A step longer than this is not sent for a "same step?" verdict: a judge shown a cut step
@@ -649,8 +683,9 @@ JUDGE_STEP_CHARS = 12000
 
 
 def full_action(action: dict) -> str:
-    if action.get("tool"):
-        return f"TOOL CALL {action['tool']}({json.dumps(action.get('args') or {})})"
+    if action.get("calls"):
+        return "\n".join(f"TOOL CALL {c['tool']}({json.dumps(c['args'])})"
+                         for c in action["calls"])
     return action.get("content") or ""
 
 
@@ -924,6 +959,7 @@ def run(args, prices: dict, env: dict) -> int:
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8")) if MANIFEST.exists() else {}
     report["meta"] = {
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "grader": GRADER_VERSION,
         "prices_as_of": prices.get("as_of"),
         "dataset_sha256": manifest.get("dataset_sha256"),
         "datasets": manifest.get("sources"),
@@ -1024,6 +1060,7 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
             return
         parsed, pt, ct = _judge_call(system, user, model, api_key, base, httpx)
         rec = {"arm": "J", "kind": kind, "which": which, "label": label, "model": model,
+               "grader": GRADER_VERSION,
                "cost": _judge_cost(model, pt, ct, prices)}
         valid = isinstance(parsed, dict)
         if valid and kind in ("gold", "same"):

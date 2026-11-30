@@ -382,6 +382,85 @@ def test_an_unpriced_judge_is_refused_before_any_spend(harness, monkeypatch):
     assert tw.run(_args(tmp / "run"), PRICES, ENV) == 1 and counts == {"a": 0, "b": 0}
 
 
+def _step(*calls):
+    return tw.parse_action({"content": "", "tool_calls": [
+        {"id": f"c{i}", "function": {"name": n, "arguments": json.dumps(a)}}
+        for i, (n, a) in enumerate(calls)]})
+
+
+R1 = ("get_reservation", {"reservation_id": "R1"})
+R2 = ("get_reservation", {"reservation_id": "R2"})
+R3 = ("get_reservation", {"reservation_id": "R3"})
+CANCEL = ("cancel_reservation", {"reservation_id": "R2"})
+
+
+def test_every_tool_call_of_a_step_is_graded():
+    """Grading only the first call passed one lookup for three, or a cancel for a lookup."""
+    direct = _step(R1, R2, R3)
+    assert tw.compare(_step(R3, R1, R2), direct, []) is True          # order does not matter
+    assert tw.compare(_step(R1), direct, []) is None                  # fewer: never by rule
+    assert tw.compare(_step(R1, CANCEL, R3), direct, []) is False     # swapped in a write
+    assert tw.compare(_step(R1, R2, ("get_reservation", {"reservation_id": "R9"})), direct, []) is False
+    assert tw.compare(_step(CANCEL), _step(R1, R2), []) is False      # nothing in common
+    for cand in (_step(R1), _step(R1, CANCEL, R3)):
+        g = tw.grade_next_action(cand, direct, None, [], "")
+        assert tw.held(1000, 10, g) == 1000
+
+
+def test_an_ungrounded_edit_in_any_call_fails():
+    good = ("str_replace_editor", {"command": "str_replace", "path": "/a", "old_str": "def area(r):"})
+    bad = ("str_replace_editor", {"command": "str_replace", "path": "/a", "old_str": "def volume(r):"})
+    assert tw.edit_grounding(_step(good, bad), HISTORY) is False
+    assert tw.edit_grounding(_step(good), HISTORY) is True
+
+
+def test_the_judge_is_shown_every_call():
+    shown = tw.full_action(_step(R1, CANCEL))
+    assert "get_reservation" in shown and "cancel_reservation" in shown
+
+
+def test_broken_arguments_are_not_taken_as_identical():
+    def raw(text):
+        return tw.parse_action({"tool_calls": [{"function": {"name": "x", "arguments": text}}]})
+    assert tw.compare(raw("{broken a"), raw("{broken b"), []) is None
+
+
+def test_a_verdict_from_an_older_check_is_asked_again(tmp_path):
+    old = {"arm": "J", "kind": "same", "which": "B:defaults:1", "label": "l", "same": True,
+           "cost": 0.1}
+    new = dict(old, grader=tw.GRADER_VERSION)
+    assert tw.call_key(new) == ("J", "same", "B:defaults:1", "l")
+    assert tw.call_key(old) != tw.call_key(new)
+    log = tmp_path / "calls.jsonl"
+    log.write_text(json.dumps(old) + "\n", encoding="utf-8")
+    calls = tw.load_calls(log)
+    assert ("J", "same", "B:defaults:1", "l") not in calls           # unanswered
+    assert sum(c["cost"] for c in calls.values()) == 0.1             # still counted as spent
+
+
+def test_results_graded_by_an_older_check_are_not_publishable():
+    traj = _traj_report()
+    del traj["meta"]["grader"]
+    assert any("older quality check" in w for w in render_results.unpublishable(traj, None))
+
+
+def test_a_billed_but_unreadable_judge_reply_still_reports_its_tokens():
+    class R:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"usage": {"prompt_tokens": 70, "completion_tokens": 5},
+                    "choices": [{"message": {"content": "not json at all"}}]}
+
+    class H:
+        @staticmethod
+        def post(*a, **k):
+            return R()
+
+    assert tw._judge_call("s", "u", "m", "k", "http://x", H) == (None, 70, 5)
+
+
 def test_same_tool_same_file_matches_and_other_file_does_not():
     a = _act("str_replace_editor", command="view", path="/w/a.py")
     assert tw.compare(_act("str_replace_editor", command="view", path="/w/a.py/"), a, EDITOR) is True
@@ -819,6 +898,7 @@ def _traj_report():
                  scen("traj_code_long", 55.0, "budget-compaction")]
     return {"scenarios": scenarios, "techniques": tw.technique_table(scenarios),
             "meta": {"limits": list(tw.LIMITS), "model": "gpt-4o-mini", "prices_as_of": "t",
+                     "grader": tw.GRADER_VERSION,
                      "datasets": {}, "scenario_info": {}}}
 
 

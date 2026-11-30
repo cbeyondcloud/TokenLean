@@ -86,7 +86,7 @@ class TestPlan:
             if m["role"] == "tool":
                 assert m["tool_call_id"] in declared
 
-    @pytest.mark.parametrize("bad", [None, "", "lots", [], -5])
+    @pytest.mark.parametrize("bad", [None, "", "lots", [], -5, float("inf"), float("nan")])
     def test_an_unreadable_setting_never_turns_compaction_on(self, bad):
         assert clamp_compact_pct(bad) == 0
 
@@ -170,6 +170,20 @@ class TestGroup:
         await G10Memory().process_request(ctx)
         step = [s for s in ctx.savings.step_savings if s.group == "G10"][0]
         assert "50% of history" in step.description and step.tokens_after < step.tokens_before
+
+
+async def test_an_unreadable_read_budget_does_not_fail_the_request(make_ctx, minimal_config, summariser):
+    ctx = _ctx(make_ctx, minimal_config, 100, summary_max_input_tokens="a lot")
+    await G10Memory().process_request(ctx)
+    assert summariser and len(ctx.messages) == 2 + 12
+
+
+def test_a_change_in_the_shape_of_the_history_is_a_new_decision(make_ctx, minimal_config):
+    from middleware.history_utils import history_window_plan
+    ctx = _ctx(make_ctx, minimal_config, 100)
+    first = history_window_plan(ctx, 6, 100, 8000)
+    ctx.messages[1] = {"role": "tool", "tool_call_id": "c", "content": "x"}   # same count
+    assert history_window_plan(ctx, 6, 100, 8000)[0] != first[0]
 
 
 class TestShippedConfig:

@@ -1127,15 +1127,14 @@ with one summary message of at most 150 tokens. `compact_pct` says how much: the
 history's tokens, counted from the oldest turn, that may be replaced. Never replaced at any
 setting: system messages and the newest `sliding_window_turns` exchanges, and a tool result is
 never separated from the call that produced it (the cut moves back instead). Whatever is
-replaced is no longer sent to the model, and a short summary cannot carry every fact in it: in a
-long-chat test where each question depends on one earlier turn, replacing everything lost the
-answer (see the benchmark notes). It ships at `0`. Raising it saves input tokens on long
+replaced is no longer sent to the model, and a short summary cannot carry every fact in it. It
+ships at `0`. Raising it saves input tokens on long
 conversations and raises that risk. With `0`, a conversation that outgrows the model's window is
 refused by the provider, as it would be without the proxy, unless budget compaction
 (`G26_context_budget`, off by default) is switched on. **This is not G26's `compact_at_pct` /
 `target_pct`:** those are percentages of the *model window* and act only when a prompt is close to
 overflowing; `compact_pct` is a percentage of the *conversation* and applies to any request long
-enough to have something to replace. Before 2026-12 the behaviour was the equivalent of `100`,
+enough to have something to replace. Before this setting (2026-11-30) the behaviour was the equivalent of `100`,
 with a summary written from the 20 oldest replaced turns only.
 
 **Sessions:** a request carrying `session_id` or `x_session_id` (or the `X-Session-ID`
