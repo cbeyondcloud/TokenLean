@@ -21,6 +21,10 @@ value switched tracing OFF for every benchmark run and left the Langfuse-backed 
 for exactly the traffic an operator runs the benchmark to look at.
 
     python examples/benchmark/pin_config.py [--operator-config PATH] [--providers openai]
+
+``--profile`` writes an OPT-IN arm for the recorded-session workload instead of the default
+pin. A profile only flips `enabled` flags that ship the other way; every threshold stays as
+shipped. Results measured under a profile are labelled as not a default install.
 """
 from __future__ import annotations
 
@@ -41,9 +45,23 @@ OUT = REPO / "config" / "config.yaml"
 # inherited from a local config, or the benchmark stops measuring what a customer runs.
 OBSERVABILITY_CARRY_OVER = ("langfuse_enabled", "capture_trace_content")
 
+# Opt-in arms for `run_ab.py --workload trajectories`: {profile: {group: enabled}}.
+#   budget-compaction      budget-driven history compaction (ships off) INSTEAD OF the default
+#                          sliding window, which runs first and would pre-empt it.
+#   defaults-plus-budget   the default install with budget compaction also switched on, to
+#                          check the prediction that this changes nothing while the sliding
+#                          window is on.
+PROFILES = {
+    "budget-compaction": {"G26_context_budget": True, "G10_memory": False},
+    "defaults-plus-budget": {"G26_context_budget": True},
+}
 
-def build(template: dict, operator: dict | None, providers: str = "openai") -> tuple[dict, list[str]]:
+
+def build(template: dict, operator: dict | None, providers: str = "openai",
+          profile: str = "") -> tuple[dict, list[str]]:
     """Return (pinned_config, notes). Pure - no I/O - so it can be unit-tested directly."""
+    if profile and profile not in PROFILES:
+        raise ValueError(f"unknown profile {profile!r}; known: {', '.join(PROFILES)}")
     c = template
     notes: list[str] = []
     groups = c.setdefault('groups', {})
@@ -127,6 +145,9 @@ def build(template: dict, operator: dict | None, providers: str = "openai") -> t
             carried.append(f"{key}={op_g18[key]!r}")
     if carried:
         notes.append("observability kept from your config: " + ", ".join(carried))
+    for group, on in PROFILES.get(profile, {}).items():
+        _block(group)['enabled'] = on
+        notes.append(f"profile {profile}: {group}.enabled = {on} (NOT the shipped default)")
     if created:
         notes.append("note: created missing group blocks: " + ", ".join(created))
     return c, notes
@@ -140,6 +161,8 @@ def main() -> int:
                          "carry-over. Omit on a first run with no config.")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--providers", default=os.environ.get("AB_PROVIDERS", "openai"))
+    ap.add_argument("--profile", default="", choices=["", *PROFILES],
+                    help="an opt-in arm for --workload trajectories (enabled flags only)")
     args = ap.parse_args()
 
     template = yaml.safe_load(Path(args.template).read_text(encoding="utf-8")) or {}
@@ -150,7 +173,7 @@ def main() -> int:
         except yaml.YAMLError as exc:
             print(f"  note: could not read {args.operator_config} ({exc}); observability "
                   "follows the template")
-    pinned, notes = build(template, operator, args.providers)
+    pinned, notes = build(template, operator, args.providers, args.profile)
     with open(args.out, "w", encoding="utf-8") as fh:
         yaml.safe_dump(pinned, fh, sort_keys=False)
     for n in notes:

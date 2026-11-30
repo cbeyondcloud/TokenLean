@@ -158,13 +158,70 @@ def _bare(model: str) -> str:
     return model.split("/", 1)[1] if "/" in model else model
 
 
-def price(model: str, in_tok: int, out_tok: int, prices: dict) -> float:
-    """USD for a call. Unknown model = hard error (never a silent $0)."""
-    row = prices.get("models", {}).get(_bare(model))
+def _price_row(model: str, prices: dict) -> dict:
+    """The prices.json row for a model. Unknown model = hard error (never a silent $0).
+
+    A gateway route can carry two prefixes (``openrouter/openai/gpt-4o-mini``), so the last
+    path segment is tried after the usual one-prefix strip."""
+    models = prices.get("models", {})
+    row = models.get(_bare(model))
+    if row is None:
+        row = models.get(model.rsplit("/", 1)[-1])
     if row is None:
         raise KeyError(f"no price for model {model!r} (bare {_bare(model)!r}) in prices.json — "
                        "add it before running")
+    return row
+
+
+def price(model: str, in_tok: int, out_tok: int, prices: dict) -> float:
+    """USD for a call at LIST price. Unknown model = hard error (never a silent $0)."""
+    row = _price_row(model, prices)
     return (in_tok * row["input_per_1m"] + out_tok * row["output_per_1m"]) / 1_000_000.0
+
+
+def price_cache_aware(model: str, in_tok: int, cached_tok, out_tok: int, prices: dict):
+    """USD for a call with the provider's cached-input rate applied to ``cached_tok``.
+
+    None when the provider did not report cache reads for the call, or the model has no
+    dated ``cached_input_per_1m`` in prices.json: an unknown discount is "unreported", never
+    a zero discount. List-price ``price()`` is unchanged and remains what every calibrated
+    cost figure uses; this is a second, separate column."""
+    if cached_tok is None:
+        return None
+    row = _price_row(model, prices)
+    rate = row.get("cached_input_per_1m")
+    if rate is None:
+        return None
+    cached = max(0, min(int(cached_tok), int(in_tok)))
+    return ((in_tok - cached) * row["input_per_1m"] + cached * rate
+            + out_tok * row["output_per_1m"]) / 1_000_000.0
+
+
+def proxy_arm_cost(b: dict, prices: dict) -> tuple:
+    """(list-price USD, cache-aware USD or None) for one proxy-arm result.
+
+    A request can pay for more than one provider call (a history summariser, a routing
+    judge, a cascade probe, a repair re-ask). The proxy lists them in
+    ``_token_opt.provider_calls``; each is priced at its own model. With no such list the
+    request made one call, priced at the routed model as before."""
+    if b.get("cache_hit") and not b.get("provider_calls"):
+        return 0.0, 0.0
+    calls = b.get("provider_calls") or []
+    reported = b.get("cache_read_tokens") is not None
+    if not calls:
+        return (price(b["routed_model"], b["prompt_tokens"], b["completion_tokens"], prices),
+                price_cache_aware(b["routed_model"], b["prompt_tokens"],
+                                  b.get("cache_read_tokens"), b["completion_tokens"], prices))
+    listed, aware = 0.0, 0.0
+    for c in calls:
+        model = c.get("model") or b["routed_model"]
+        pt, ct = int(c.get("prompt_tokens") or 0), int(c.get("completion_tokens") or 0)
+        listed += price(model, pt, ct, prices)
+        if aware is not None:
+            one = price_cache_aware(model, pt, (c.get("cached_tokens") or 0) if reported else None,
+                                    ct, prices)
+            aware = None if one is None else aware + one
+    return listed, aware
 
 
 # --------------------------------------------------------------------------- #
@@ -544,6 +601,18 @@ def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_toke
     cache_hit = bool(opt.get("cache_hit"))
     prompt_tokens = int(z) if (z is not None and not cache_hit) else 0
     completion_tokens = 0 if cache_hit else int(opt.get("response_tokens") or 0)
+    # Every provider call the request paid for, when it paid for more than one (a history
+    # summariser, a routing judge, a cascade probe, a repair re-ask). `tokens_provider_billed`
+    # and `response_tokens` describe the served call only; counting just those left the
+    # other calls out of the proxy arm, in the direction that flattered it.
+    provider_calls = [] if cache_hit else [c for c in (opt.get("provider_calls") or [])
+                                           if isinstance(c, dict)]
+    cache_read = opt.get("cache_read_tokens")
+    if provider_calls:
+        prompt_tokens = sum(int(c.get("prompt_tokens") or 0) for c in provider_calls)
+        completion_tokens = sum(int(c.get("completion_tokens") or 0) for c in provider_calls)
+        if cache_read is not None:
+            cache_read = sum(int(c.get("cached_tokens") or 0) for c in provider_calls)
     routed = opt.get("routed_model") or model
     choice = (data.get("choices") or [{}])[0]
     msg = choice.get("message") or {}
@@ -554,11 +623,16 @@ def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_toke
             "cache_hit": cache_hit, "tool_calls": tcs,
             "finish_reason": choice.get("finish_reason") or "",
             # The proxy discloses both halves of provider cache billing in _token_opt.
-            "cache_read_tokens": opt.get("cache_read_tokens"),
+            "cache_read_tokens": cache_read,
             "cache_write_tokens": opt.get("cache_write_tokens"),
+            "provider_calls": provider_calls,
             # Which groups actually recorded a step. Used to prove a lever the run ASKED
             # for really fired, instead of silently measuring its absence (see --compress-user).
             "groups_fired": tuple(sorted((opt.get("step_savings") or {}).keys())),
+            # The proxy's own per-group estimate of tokens removed (its estimator, not the
+            # provider's count): attribution only, never a savings figure.
+            "step_savings": {g: int((v or {}).get("abs_saving") or 0)
+                             for g, v in (opt.get("step_savings") or {}).items()},
             "assistant_msg": _assistant_msg(content, tcs)}
 
 
@@ -582,10 +656,18 @@ def run_episode(arm_fn, messages: list, tools: list, tool_results: dict,
     all_calls, any_cache = [], False
     routed, final = None, ""
     turns = 0
+    # Every provider call of every turn, so a multi-turn episode is priced per call. Only
+    # the proxy arm reports a routed model; the direct arm is priced by the caller.
+    provider_calls: list = []
     for turns in range(1, max_turns + 1):
         r = arm_fn(convo, tools)
         tot_pt += r["prompt_tokens"]
         tot_ct += r["completion_tokens"]
+        if r.get("routed_model") and not r.get("cache_hit"):
+            provider_calls.extend(r.get("provider_calls") or [
+                {"model": r["routed_model"], "prompt_tokens": r["prompt_tokens"],
+                 "completion_tokens": r["completion_tokens"],
+                 "cached_tokens": r.get("cache_read_tokens") or 0}])
         for _half in ("cache_read_tokens", "cache_write_tokens"):
             _v = r.get(_half)
             if _v is not None:
@@ -606,7 +688,7 @@ def run_episode(arm_fn, messages: list, tools: list, tool_results: dict,
                           "content": result if isinstance(result, str) else json.dumps(result)})
     return {"content": final, "prompt_tokens": tot_pt, "completion_tokens": tot_ct,
             "tool_calls": all_calls, "cache_hit": any_cache, "routed_model": routed or "",
-            "turns": turns,
+            "turns": turns, "provider_calls": provider_calls,
             "cache_read_tokens": tot_cache.get("cache_read_tokens"),
             "cache_write_tokens": tot_cache.get("cache_write_tokens")}
 
@@ -632,6 +714,16 @@ def _blank():
             # first #71 run printed a bare "write 0", which reads as "it wrote nothing".
             "a_cache_read_n": 0, "a_cache_write_n": 0,
             "b_cache_read_n": 0, "b_cache_write_n": 0,
+            # Cache-aware cost: the same calls priced with the provider's cached-input
+            # rate. Summed only over pairs where BOTH arms have it (a real direct call
+            # whose provider reported cache reads, and a proxy arm that did too), so the
+            # two sides always cover the same requests. A separate column: `a_cost` /
+            # `b_cost` / `cost_saving_pct` stay list-price, exactly as calibrated.
+            "a_cost_cache_aware": 0.0, "b_cost_cache_aware": 0.0, "cache_aware_pairs": 0,
+            # Proxy-arm prompt tokens with the saving of every request that FAILED its
+            # check taken back out (such a request counts at the direct arm's tokens). The
+            # ranked results table uses this; `b_prompt` / `token_saving_pct` are unchanged.
+            "b_prompt_held": 0,
             # (profile, label) pairs already counted toward facts_checked. Internal to
             # aggregation; _finalize strips it before anything is serialised.
             "_graded": set()}
@@ -691,6 +783,14 @@ def _accumulate(bucket, rec):
             bucket[f"{arm}_{half}_n"] += 1
             if val:
                 bucket[f"{arm}_{half}"] += int(val)
+    _failed = rec["facts"]["graded"] and not rec["facts"]["passed"]
+    bucket["b_prompt_held"] += (max(rec["a"]["prompt_tokens"], rec["b"]["prompt_tokens"])
+                                if _failed else rec["b"]["prompt_tokens"])
+    a_ca, b_ca = rec["a"].get("cost_cache_aware"), rec["b"].get("cost_cache_aware")
+    if a_ca is not None and b_ca is not None and rec["a"].get("_billed", True):
+        bucket["a_cost_cache_aware"] += a_ca
+        bucket["b_cost_cache_aware"] += b_ca
+        bucket["cache_aware_pairs"] += 1
     if rec["b"]["cache_hit"]:
         bucket["cache_hits"] += 1
     if rec["facts"]["graded"] and _count_verdict(rec, bucket["_graded"]):
@@ -707,6 +807,14 @@ def _finalize(bucket):
     bucket["cost_saving_pct"] = round(100.0 * (ac - bc) / ac, 2) if ac else 0.0
     bucket["a_cost"] = round(ac, 6)
     bucket["b_cost"] = round(bc, 6)
+    bucket["token_saving_held_pct"] = (
+        round(100.0 * (ap - bucket.get("b_prompt_held", bp)) / ap, 2) if ap else 0.0)
+    # None = unreported (no pair had cache figures on both arms). Never a zero.
+    aca, bca = bucket.get("a_cost_cache_aware", 0.0), bucket.get("b_cost_cache_aware", 0.0)
+    bucket["cost_saving_cache_aware_pct"] = (
+        round(100.0 * (aca - bca) / aca, 2) if bucket.get("cache_aware_pairs") and aca else None)
+    bucket["a_cost_cache_aware"] = round(aca, 6)
+    bucket["b_cost_cache_aware"] = round(bca, 6)
     return bucket
 
 
@@ -860,6 +968,17 @@ _BLEND_EXCLUDED_PROFILES = {
                       "prefix is a measurement instrument, not a traffic mix — blending its "
                       "savings percentage would let a chosen prefix size move the headline.",
 }
+# Recorded agent sessions replayed step by step (--workload trajectories). Reported as their
+# own rows and never blended: they are chosen to carry long histories, so folding them into
+# a lever would let a chosen session length move the headline, and the blend weights are a
+# decision this code does not make.
+TRAJECTORY_PROFILES = ("traj_code_openhands", "traj_code_long", "traj_code_sweagent",
+                       "traj_support", "traj_mcp_task_tools", "traj_mcp_all_tools",
+                       "traj_longmem")
+_BLEND_EXCLUDED_PROFILES.update({
+    p: "Recorded agent sessions replayed step by step (--workload trajectories): published "
+       "as their own ranked rows with their own quality check, outside the blend."
+    for p in TRAJECTORY_PROFILES})
 WEIGHT_CITATIONS = [
     "cache-eligible ~30%: ~31% of LLM queries are semantically similar to a prior request; "
     "production cache-hit rates 30-70% (FAQ/agent 40-65%, creative/multi-turn ~0).",
@@ -1057,7 +1176,8 @@ def main() -> int:
                     help="'openai' (default), 'all', or a comma list (e.g. openai,anthropic)")
     ap.add_argument("--mode", choices=["cold", "replay", "both"], default="both")
     ap.add_argument("--workload",
-                    choices=["standard", "cache", "agentic", "provider-cache", "full"],
+                    choices=["standard", "cache", "agentic", "provider-cache", "full",
+                             "trajectories"],
                     default="standard",
                     help="'standard' = cold+replay on the neutral mix (<$1); 'cache' = disclosed "
                          "warm-cache burst (~90%%); 'agentic' = multi-turn tool-loop episodes; "
@@ -1065,7 +1185,25 @@ def main() -> int:
                          "with the proxy cache OFF, to measure the PROVIDER's prompt-cache "
                          "read/write (backlog #71) — reports no savings figure and is excluded "
                          "from the blend; "
-                         "'full' = ALL levers + the illustrative production-mix blend (costs more)")
+                         "'full' = ALL levers + the illustrative production-mix blend (costs more); "
+                         "'trajectories' = recorded agent sessions replayed step by step "
+                         "(build_trajectory_dataset.py first) — its own ranked rows, never "
+                         "part of `full` or the blend")
+    ap.add_argument("--scenarios", default="",
+                    help="trajectories: comma list of scenario profiles to run (default: all built)")
+    ap.add_argument("--passes", type=int, default=1,
+                    help="trajectories: proxy-arm passes over the whole set (median is reported)")
+    ap.add_argument("--config-arm", default="defaults",
+                    help="trajectories: a LABEL for the proxy config this run measures "
+                         "('defaults', or the pin_config.py --profile name). The harness "
+                         "cannot change the proxy's config; the label keeps arms apart")
+    ap.add_argument("--workers", type=int, default=4,
+                    help="trajectories: sessions replayed in parallel")
+    ap.add_argument("--run-dir", default="",
+                    help="trajectories: directory for the resumable run log and results "
+                         "(default: examples/benchmark/temp/trajectory_run)")
+    ap.add_argument("--report-only", action="store_true",
+                    help="trajectories: make no calls; aggregate the run log already in --run-dir")
     ap.add_argument("--weights", default="",
                     help="override blend weights for --workload full, e.g. "
                          "'cache=0.3,prose=0.35,agentic=0.2,reasoning=0.15' (illustrative + tunable)")
@@ -1114,6 +1252,9 @@ def main() -> int:
 
     prices = load_prices(args.prices)
     env = dict(os.environ)
+    if args.workload == "trajectories":
+        import trajectory_workload      # noqa: E402 — only this workload needs it
+        return trajectory_workload.run(args, prices, env)
     detected = detect_providers(env)
 
     if args.providers == "all":
@@ -1344,7 +1485,11 @@ def main() -> int:
                     continue
 
                 a_cost = price(spec["model"], a["prompt_tokens"], a["completion_tokens"], prices)
-                b_cost = price(b["routed_model"], b["prompt_tokens"], b["completion_tokens"], prices)
+                # Arm B: every provider call the request paid for, each at its own model.
+                b_cost, b_cost_ca = proxy_arm_cost(b, prices)
+                a_cost_ca = price_cache_aware(spec["model"], a["prompt_tokens"],
+                                              a.get("cache_read_tokens"),
+                                              a["completion_tokens"], prices)
                 # Spend = real money: arm B always; arm A only when actually called (memo miss).
                 spend.add(provider, (a_cost if a_billed else 0.0) + b_cost)
                 if slice_name == "agentic":
@@ -1369,8 +1514,9 @@ def main() -> int:
                     "_messages": messages,
                     # `_billed` marks a REAL direct call; a memo replay carries the cold
                     # call's cache halves, which must not be counted again (see _accumulate).
-                    "a": {**a, "cost": a_cost, "_billed": a_billed},
-                    "b": {**b, "cost": b_cost},
+                    "a": {**a, "cost": a_cost, "cost_cache_aware": a_cost_ca,
+                          "_billed": a_billed},
+                    "b": {**b, "cost": b_cost, "cost_cache_aware": b_cost_ca},
                     "facts": facts,
                 }
                 records.append(rec)

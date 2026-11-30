@@ -26,6 +26,31 @@ publishing any headline number).
 > Replace *"pin before publish"* with the actual commit sha printed by `datasets` at
 > build time, and mirror it into `build_public_dataset.py:PINNED` + `public_dataset.meta.json`.
 
+## Recorded agent sessions (`--workload trajectories`)
+
+`build_trajectory_dataset.py` fetches these at the pinned revisions and normalises them to OpenAI
+chat format. The built file is **not** redistributed here: only `trajectory_manifest.json` is
+checked in (session ids, the steps replayed, token counts, and the sha256 of the built file).
+System prompts, tool definitions, tool results and conversations are the datasets' own.
+
+| Profile | Dataset | Host and revision | License | What is used | Grading |
+|---------|---------|-------------------|---------|--------------|---------|
+| `traj_code_openhands`, `traj_code_long` | SWE-rebench OpenHands trajectories | Hugging Face `nebius/SWE-rebench-openhands-trajectories` @ `35455389ab51` | CC BY 4.0 | resolved sessions; messages; `tools.json` | next step |
+| `traj_code_sweagent` | SWE-smith trajectories (`tool` split) | Hugging Face `SWE-bench/SWE-smith-trajectories` @ `08e109b4a59e` | MIT | resolved sessions; messages | next step |
+| (tools for the row above) | SWE-agent | GitHub `SWE-agent/SWE-agent` @ `3ea751c087f3` | MIT | `tools/edit_anthropic/config.yaml`, `tools/submit/config.yaml`; the `bash` tool is transcribed from `sweagent/tools/commands.py` | n/a |
+| `traj_support` | tau-bench historical trajectories (gpt-4o, retail and airline) | GitHub `sierra-research/tau-bench` @ `59a200c6d575` | MIT | reward-1 episodes, one per task; policy prompt; tool definitions read from each tool's `get_info()` literal | next step |
+| `traj_mcp_task_tools`, `traj_mcp_all_tools` | Toucan-1.5M (`Kimi-K2` subset, one shard) | Hugging Face `Agent-Ark/Toucan-1.5M` @ `0df3cf37f2ab` | Apache-2.0 | messages and each row's MCP tool definitions. The user questions in this dataset are LLM-written; the tool calls and results are real | next step |
+| `traj_longmem` | LongMemEval (S, cleaned) | Hugging Face `xiaowu0162/longmemeval-cleaned` @ `98d7416c24c7` | MIT | chat histories, questions, gold answers; abstention questions left out | gold answer (judge) |
+
+Attribution: *SWE-rebench* (Nebius); *SWE-smith* and *SWE-agent* (Yang et al., Princeton/Stanford);
+*tau-bench* (Yao et al., Sierra); *Toucan* (Xu et al.); *LongMemEval* (Wu et al., 2024).
+
+**Looked at and left out**, so the gap is on the record: `ScaleAI/MCP-Atlas` (CC BY 4.0, but it
+publishes no tool definitions, so the request an agent sends cannot be rebuilt); tau2-bench result
+files (no tool definitions either); ITBench-Trajectories (non-commercial); BrowseComp-Plus
+trajectories (no licence); GAIA (gated); `Salesforce/APIGen-MT-5k`, LoCoMo, WebLINX
+(non-commercial). Ops/incident agents and deep-research agents are therefore **not measured**.
+
 ## Share-alike / attribution notices
 
 - **HotpotQA (CC BY-SA 4.0):** © the HotpotQA authors (Yang, Qi, Zhang et al.). The

@@ -21,6 +21,24 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-11-30
+
+### Recorded agent sessions as a benchmark workload — Enhancement (OSS)
+The public A/B benchmark had no workload shaped like real agent traffic: long histories, large
+tool outputs, many tool definitions. `run_ab.py --workload trajectories` replays recorded
+sessions from public datasets (OpenHands and SWE-agent coding, tau-bench customer support, Toucan
+MCP tools, LongMemEval long chat) step by step on both arms. It reports a quality-held saving: a
+request whose next step or answer no longer matches counts no saving, and one that costs more
+counts in full. Rows are published separately and never enter the blend. See `run_ab.md`.
+
+### Benchmark counts every provider call on the proxy arm, and adds a cache-aware cost column — Bug fix
+The A/B benchmark counted only the call that served the answer, so a history summary or a routing
+judge the proxy paid for was missing from its side. The response now lists every call when a
+request made more than one (`_token_opt.provider_calls`), and the benchmark sums them. Cost also
+priced all input at list price, ignoring the provider's cached-input discount that the direct arm
+earns in an agent session; a second column, `cost_saving_cache_aware_pct`, now shows it. Both
+changes can only lower or leave flat the benchmark's figures. Single-call responses are unchanged.
+
 ## 2026-11-29
 
 ### Tool pruning keeps camelCase tools the request asks for — Bug fix

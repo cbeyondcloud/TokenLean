@@ -68,6 +68,12 @@ class SavingsRecord:
     # omitted from the disclosure entirely — on the ordinary single-call path.
     provider_call_count: int = 0
     provider_call_prompt_tokens: int = 0
+    # Every provider call the request paid for, in the order made: model, prompt,
+    # completion, reasoning and cached tokens, and ``side`` on a call that could not be
+    # the served answer (summariser, judge, schema extraction, repair). The two fields
+    # above give a count and a prompt-token sum; a client reconciling its bill also needs
+    # each call's completion tokens and model, which they cannot express.
+    provider_calls: List[Dict[str, Any]] = field(default_factory=list)
 
     def add_step(
         self,
@@ -201,6 +207,8 @@ class SavingsRecord:
         if self.provider_call_count > 1:
             metadata["provider_call_count"] = self.provider_call_count
             metadata["provider_call_prompt_tokens"] = self.provider_call_prompt_tokens
+            if self.provider_calls:
+                metadata["provider_calls"] = [dict(c) for c in self.provider_calls]
         # Add G6 routing-specific metadata if available
         if self.routing_mode:
             metadata["routing_mode"] = self.routing_mode

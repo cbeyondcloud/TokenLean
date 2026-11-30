@@ -424,7 +424,9 @@ full sweep (each provider its own spend sub-cap).
 
 Fairness: same body both arms (provider's mapped model, `temperature: 0`, same `max_tokens`);
 proxy `x_*` controls stripped from the direct arm; arm B tokens = `_token_opt.tokens_provider_billed`
-(the real provider prompt tokens; 0 on a cache hit); token savings and cost savings reported
+(the real provider prompt tokens; 0 on a cache hit), plus every other provider call the request
+paid for when it made more than one (`_token_opt.provider_calls`: a history summary, a routing
+judge, a repair re-ask); token savings and cost savings reported
 **separately** (routing changes cost without always cutting input tokens); the facts gate is
 **relative** (a record fails only if the proxy drops a fact the direct arm had). Spend is capped
 per provider (`--max-spend-per-provider`, default $1) with an overall ceiling; a tripped cap

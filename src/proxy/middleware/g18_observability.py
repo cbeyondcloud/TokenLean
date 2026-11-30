@@ -666,6 +666,7 @@ def price_response(ctx, response: Dict[str, Any], cfg: Optional[Dict[str, Any]] 
         ctx.savings.provider_call_prompt_tokens = sum(
             int(_c.get("prompt_tokens") or 0) for _c in _calls
         )
+        ctx.savings.provider_calls = [dict(_c) for _c in _calls]
     # Decompose the same total so a cost line can answer "how much of this was cache?".
     # Only recorded when the provider actually reported a count — an unreported half
     # stays None so it reads as unknown rather than as a genuine zero.
