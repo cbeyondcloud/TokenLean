@@ -90,6 +90,23 @@ def test_side_calls_are_added_to_the_proxy_arm(monkeypatch):
     assert tw.served_prompt_tokens(b) == 900
 
 
+def test_a_missing_billed_count_is_not_read_as_zero_tokens(monkeypatch):
+    with pytest.raises(RuntimeError, match="cannot be counted"):
+        _call_proxy(monkeypatch, _proxy_payload(tokens_provider_billed=None))
+    # A rules bypass really did make no provider call.
+    b = _call_proxy(monkeypatch, _proxy_payload(tokens_provider_billed=None, bypassed=True,
+                                                response_tokens=0))
+    assert b["prompt_tokens"] == 0
+
+
+def test_the_served_call_is_added_when_only_side_calls_are_listed(monkeypatch):
+    sides = [{"model": "gpt-4o-mini", "prompt_tokens": 2000, "completion_tokens": 150, "side": True},
+             {"model": "gpt-4o-mini", "prompt_tokens": 300, "completion_tokens": 10, "side": True}]
+    b = _call_proxy(monkeypatch, _proxy_payload(provider_calls=sides))
+    assert b["prompt_tokens"] == 2000 + 300 + 900 and b["completion_tokens"] == 150 + 10 + 40
+    assert tw.served_prompt_tokens(b) == 900
+
+
 def test_each_call_is_priced_at_its_own_model():
     b = {"routed_model": "gpt-4o", "prompt_tokens": 200, "completion_tokens": 20,
          "cache_hit": False, "cache_read_tokens": None,
@@ -146,6 +163,12 @@ def test_bucket_reports_cache_aware_saving_only_when_both_arms_have_it():
     unreported = run_ab.aggregate([_pair(None, None)])["openai"]["cold"]["total"]
     assert unreported["cost_saving_cache_aware_pct"] is None
     assert unreported["cost_saving_pct"] == reported["cost_saving_pct"]   # list price untouched
+
+
+def test_an_unchecked_request_counts_no_saving_in_the_held_figure():
+    """The same rule as the recorded-session rows, since the two are published together."""
+    t = run_ab.aggregate([_pair(None, None, graded=False)])["openai"]["cold"]["total"]
+    assert t["token_saving_pct"] == 40.0 and t["token_saving_held_pct"] == 0.0
 
 
 def test_failed_check_takes_its_saving_out_of_the_held_figure():
@@ -267,6 +290,24 @@ def test_sweagent_yaml_tool_becomes_a_function_definition():
     assert params["properties"]["command"]["enum"] == ["view", "str_replace"]
 
 
+def test_a_session_that_writes_its_tool_calls_as_text_is_rejected():
+    """The shape found in SWE-smith's tool split: the call is text, the result a user turn."""
+    raw = [{"role": "system", "content": "sys"}, {"role": "user", "content": "task"},
+           {"role": "assistant", "content": "<function=bash>\n<parameter=command>ls</parameter>\n</function>"},
+           {"role": "user", "content": "OBSERVATION:\nfile"},
+           {"role": "assistant", "content": "done"}]
+    assert not builder.native_tool_calls(builder.normalise_swesmith(raw))
+    call = {"id": "t1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
+    native = [{"role": "user", "content": "task"},
+              {"role": "assistant", "content": "", "tool_calls": [call]},
+              {"role": "tool", "tool_call_ids": ["t1"], "content": "file"},
+              {"role": "assistant", "content": "done"}]
+    assert builder.native_tool_calls(builder.normalise_swesmith(native))
+    # Mixed: one step native, another written out as text.
+    mixed = native[:3] + [raw[2], raw[3], native[3]]
+    assert not builder.native_tool_calls(builder.normalise_swesmith(mixed))
+
+
 def test_a_session_with_an_orphan_tool_result_is_rejected():
     tools = [{"type": "function", "function": {"name": "bash"}}]
     call = {"id": "c1", "type": "function", "function": {"name": "bash", "arguments": "{}"}}
@@ -304,19 +345,49 @@ def _act(name, **args):
 
 def test_same_tool_same_file_matches_and_other_file_does_not():
     a = _act("str_replace_editor", command="view", path="/w/a.py")
-    assert tw.match(_act("str_replace_editor", command="view", path="/w/a.py/"), a, EDITOR)
-    assert not tw.match(_act("str_replace_editor", command="view", path="/w/b.py"), a, EDITOR)
-    assert not tw.match(_act("str_replace_editor", command="str_replace", path="/w/a.py"), a, EDITOR)
+    assert tw.compare(_act("str_replace_editor", command="view", path="/w/a.py/"), a, EDITOR) is True
+    assert tw.compare(_act("str_replace_editor", command="view", path="/w/b.py"), a, EDITOR) is False
+    assert tw.compare(_act("str_replace_editor", command="str_replace", path="/w/a.py"), a, EDITOR) is False
 
 
-def test_free_text_arguments_are_not_compared():
-    assert tw.match(_act("execute_bash", command="ls -la"), _act("execute_bash", command="pytest"), EDITOR)
+def test_a_tool_with_nothing_to_compare_is_not_passed_by_rule():
+    """A shell command names no file or record: matching on the tool name alone checked
+    nothing, so only a judge can decide."""
+    ls, pytest_ = _act("execute_bash", command="ls -la"), _act("execute_bash", command="pytest")
+    assert tw.compare(ls, pytest_, EDITOR) is None
+    assert tw.compare(ls, _act("execute_bash", command="ls -la"), EDITOR) is True
+    # A sub-command alone does not say what is acted on either.
+    assert tw.compare(_act("str_replace_editor", command="view", view_range=[1, 2]),
+                      _act("str_replace_editor", command="view", view_range=[9, 20]), EDITOR) is None
 
 
-def test_answering_and_calling_a_tool_do_not_match():
-    answer = tw.parse_action({"content": "All done."})
-    assert tw.match(answer, tw.parse_action({"content": "Finished."}), EDITOR)
-    assert not tw.match(answer, _act("execute_bash", command="ls"), EDITOR)
+def test_two_different_text_replies_are_not_passed_by_rule():
+    """A refusal and an approval are both "a reply"."""
+    yes = tw.parse_action({"content": "I have cancelled your booking."})
+    no = tw.parse_action({"content": "That fare cannot be cancelled."})
+    assert tw.compare(yes, no, EDITOR) is None
+    assert tw.compare(yes, tw.parse_action({"content": "I have cancelled  your booking."}), EDITOR) is True
+    assert tw.compare(yes, _act("execute_bash", command="ls"), EDITOR) is False
+    assert tw.compare(yes, tw.parse_action({"content": ""}), EDITOR) is False
+
+
+@pytest.mark.parametrize("verdict, graded, passed, method", [
+    (None, False, True, "ungraded"), (True, True, True, "judge"), (False, True, False, "judge")])
+def test_where_the_rule_cannot_tell_the_judge_decides_and_no_verdict_counts_nothing(
+        verdict, graded, passed, method):
+    cand = tw.parse_action({"content": "I cannot see that booking."})
+    direct = tw.parse_action({"content": "Your booking is confirmed."})
+    g = tw.grade_next_action(cand, direct, None, EDITOR, "", same_verdict=verdict)
+    assert (g["graded"], g["passed"], g["method"]) == (graded, passed, method)
+    assert tw.held(1000, 100, g) == (100 if graded and passed else 1000)
+    assert g.get("needs_judge", False) == (verdict is None)
+
+
+def test_a_rule_failure_is_not_sent_to_the_judge():
+    g = tw.grade_next_action(_act("str_replace_editor", command="view", path="/b"),
+                             _act("str_replace_editor", command="view", path="/a"),
+                             None, EDITOR, "", same_verdict=True)
+    assert g["method"] == "rule" and not g["passed"]
 
 
 HISTORY = "     1\tdef area(r):\n     2\t    return 3.14 * r * r\n"
@@ -331,7 +402,7 @@ def test_ungrounded_edit_fails_even_when_it_matches_the_recorded_step():
     invented = _act("str_replace_editor", command="str_replace", path="/w/a.py",
                     old_str="    return math.pi * radius ** 2")
     g = tw.grade_next_action(invented, direct, recorded, EDITOR, HISTORY)
-    assert g == {"graded": True, "passed": False,
+    assert g == {"graded": True, "passed": False, "method": "rule",
                  "reason": "edit replaces text the session never showed"}
     grounded = _act("str_replace_editor", command="str_replace", path="/w/a.py",
                     old_str="def area(r):\n    return 3.14 * r * r")
@@ -351,10 +422,14 @@ def test_no_action_from_the_proxy_arm_fails():
     assert not tw.grade_next_action(tw.parse_action({"content": ""}), direct, None, EDITOR, "")["passed"]
 
 
-def test_gold_answer_regression_is_direct_right_proxy_wrong():
+def test_gold_answer_credits_a_saving_only_when_the_proxy_answer_is_correct():
     assert not tw.grade_gold_answer(True, False)["passed"]
-    assert tw.grade_gold_answer(False, False)["passed"]
-    assert tw.grade_gold_answer(False, True)["passed"]
+    for direct in (True, False):
+        g = tw.grade_gold_answer(direct, True)
+        assert g["graded"] and g["passed"]
+    # Both wrong: the direct arm failing must not earn the proxy its whole token cut.
+    both = tw.grade_gold_answer(False, False)
+    assert not both["graded"] and tw.held(105_000, 6_000, both) == 105_000
     assert not tw.grade_gold_answer(None, True)["graded"]
 
 
@@ -556,6 +631,78 @@ def test_gateway_usage_is_read_once_it_has_settled(monkeypatch):
     assert tw.settled_usage({}, None) == 1.5
 
 
+def test_the_run_asks_the_judge_only_for_steps_the_rule_cannot_compare(harness, monkeypatch):
+    tmp, _, state = harness
+    asked = []
+
+    def judge(system, user, model, api_key, base, httpx):
+        asked.append(system)
+        return {"same": False}, 10, 2
+
+    monkeypatch.setattr(tw, "_judge_call", judge)
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0
+    assert asked == []                        # every step names an order id: the rule decides
+    first = _results(tmp)["scenarios"][0]
+    assert first["graded_by"] == {"rule": 12, "judge": 0, "ungraded": 0}
+    assert first["served_models"] == ["gpt-4o-mini"]
+
+
+def test_a_text_reply_that_differs_is_decided_by_the_judge(harness, monkeypatch):
+    tmp, _, _ = harness
+    sessions = tw.load_sessions()
+    for s in sessions:                        # replay the two text replies of each session
+        s["checkpoints"] = [4, 8]
+    tw.DATASET.write_text("\n".join(json.dumps(s) for s in sessions) + "\n", encoding="utf-8")
+
+    def reply(text):
+        return lambda *a, **k: {"content": text, "prompt_tokens": 1000, "completion_tokens": 5,
+                                "tool_calls": [], "finish_reason": "stop",
+                                "cache_read_tokens": None, "cache_write_tokens": None}
+
+    def proxy(*a, **k):
+        return {**reply("I have no record of that order.")(), "prompt_tokens": 600,
+                "routed_model": "gpt-4o-mini", "cache_hit": False, "provider_calls": [],
+                "groups_fired": (), "step_savings": {}}
+
+    monkeypatch.setattr(run_ab, "call_direct", reply("Your order shipped on Monday."))
+    monkeypatch.setattr(run_ab, "call_proxy", proxy)
+    monkeypatch.setattr(tw, "_judge_call", lambda *a: ({"same": False}, 10, 2))
+    # No judge key: ungraded, and ungraded counts no saving.
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0
+    s = _results(tmp)["scenarios"][0]
+    assert s["raw_saving_pct"] == 40.0 and s["held_saving_pct"]["median"] == 0.0
+    assert s["graded_by"]["ungraded"] == 12
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0       # resumes, now judges
+    s = _results(tmp)["scenarios"][0]
+    assert s["graded_by"] == {"rule": 0, "judge": 12, "ungraded": 0}
+    assert s["held_saving_pct"]["median"] == 0.0 and s["regression_rate_pct"] == 100.0
+
+
+def test_a_verdict_that_is_not_a_boolean_is_not_recorded(harness, monkeypatch):
+    """The string "false" is truthy."""
+    tmp, _, state = harness
+    state["b_order"] = None
+    sessions = tw.load_sessions()
+    for s in sessions:
+        s["profile"] = "traj_longmem"
+        s["gold_answer"] = "5"
+    tw.DATASET.write_text("\n".join(json.dumps(s) for s in sessions) + "\n", encoding="utf-8")
+    monkeypatch.setattr(tw, "_judge_call", lambda *a: ({"correct": "false"}, 10, 2))
+    monkeypatch.setenv("OPENAI_API_KEY", "x")
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == 0
+    assert not [k for k in tw.load_calls(tmp / "run" / "calls.jsonl") if k[0] == "J"]
+
+
+@pytest.mark.parametrize("direct, proxy", [("openrouter/x/model-a", "openrouter/x/model-b"),
+                                           ("openrouter/x/model-a", "")])
+def test_model_overrides_that_name_two_models_are_refused(harness, direct, proxy):
+    tmp, counts, _ = harness
+    env = dict(ENV, AB_TRAJ_DIRECT_MODEL=direct, AB_TRAJ_PROXY_MODEL=proxy)
+    assert tw.run(_args(tmp / "run"), PRICES, env) == 1 and counts == {"a": 0, "b": 0}
+
+
 def test_a_timeout_is_never_resent(monkeypatch):
     """The request is still running on the other side; a resend stacks a second copy."""
     calls = []
@@ -638,11 +785,47 @@ def test_results_table_lists_every_row_ranked_including_losses():
                 "b_calls": 30, "facts_checked": 5, "facts_regressed": 0}}}}}}
     rows = render_results.scenario_rows(_traj_report(), full)
     assert [r["held"] for r in rows] == [55.0, 41.5, 0.0, -3.0]
+    assert not any(r["instrument"] for r in rows)
     md = render_results.render(_traj_report(), full, "abc1234", "2026-12-01")
     assert "opt-in: budget-compaction" in md and "**-3.0%**" in md and "unreported" in md
     assert "2 of them saved nothing or cost more" in md
     assert "does not show that the task" in md            # the next-step limit is stated
     assert "Ops and incident agents" in md                # what was not measured is named
+
+
+def _full_with_cache_burst(complete=True):
+    bucket = {"token_saving_pct": 90.0, "token_saving_held_pct": 90.0, "cost_saving_pct": 90.0,
+              "b_calls": 500, "facts_checked": 50, "facts_regressed": 0}
+    return {"meta": {"complete": complete},
+            "results": {"openai": {"cache": {"total": bucket, "by_profile": {}}}}}
+
+
+def test_the_repeated_question_instrument_is_listed_but_not_ranked():
+    md = render_results.render(_traj_report(), _full_with_cache_burst(), "abc", "2026-12-01")
+    table = md[md.index("| # | Scenario"):md.index("Not ranked,")]
+    assert "Repeated questions" not in table and "| 1 | " in table
+    assert "Not ranked, because it is an instrument" in md and "raw 90.0%" in md
+    assert "Budget-driven history compaction (G26" in md            # said, not silently absent
+
+
+@pytest.mark.parametrize("breakage", ["incomplete", "unstable", "errored", "full_incomplete"])
+def test_incomplete_or_unstable_results_are_not_publishable(tmp_path, monkeypatch, breakage):
+    traj, full = _traj_report(), _full_with_cache_burst(complete=breakage != "full_incomplete")
+    assert render_results.unpublishable(traj, _full_with_cache_burst()) == []
+    if breakage == "incomplete":
+        traj["scenarios"][0]["complete"] = False
+    elif breakage == "unstable":
+        traj["scenarios"][0]["stable"] = False
+    elif breakage == "errored":
+        traj["meta"]["errored"] = [{"label": "x"}]
+    tj, fj, out = tmp_path / "t.json", tmp_path / "f.json", tmp_path / "RESULTS.md"
+    tj.write_text(json.dumps(traj)); fj.write_text(json.dumps(full))
+    argv = ["render_results.py", "--trajectories", str(tj), "--full", str(fj),
+            "--commit", "abc", "--date", "2026-12-01", "--out", str(out)]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert render_results.main() == 2 and not out.exists()
+    monkeypatch.setattr(sys, "argv", argv + ["--draft"])
+    assert render_results.main() == 0 and "DRAFT, NOT FOR PUBLICATION" in out.read_text(encoding="utf-8")
 
 
 def test_technique_table_names_groups_that_could_not_fire():

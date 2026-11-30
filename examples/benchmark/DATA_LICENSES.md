@@ -36,7 +36,7 @@ System prompts, tool definitions, tool results and conversations are the dataset
 | Profile | Dataset | Host and revision | License | What is used | Grading |
 |---------|---------|-------------------|---------|--------------|---------|
 | `traj_code_openhands`, `traj_code_long` | SWE-rebench OpenHands trajectories | Hugging Face `nebius/SWE-rebench-openhands-trajectories` @ `35455389ab51` | CC BY 4.0 | resolved sessions; messages; `tools.json` | next step |
-| `traj_code_sweagent` | SWE-smith trajectories (`tool` split) | Hugging Face `SWE-bench/SWE-smith-trajectories` @ `08e109b4a59e` | MIT | resolved sessions; messages | next step |
+| `traj_code_sweagent` | SWE-smith trajectories (`tool` split) | Hugging Face `SWE-bench/SWE-smith-trajectories` @ `08e109b4a59e` | MIT | resolved sessions that use native tool calls (many in this split write each call as text and are left out) | next step |
 | (tools for the row above) | SWE-agent | GitHub `SWE-agent/SWE-agent` @ `3ea751c087f3` | MIT | `tools/edit_anthropic/config.yaml`, `tools/submit/config.yaml`; the `bash` tool is transcribed from `sweagent/tools/commands.py` | n/a |
 | `traj_support` | tau-bench historical trajectories (gpt-4o, retail and airline) | GitHub `sierra-research/tau-bench` @ `59a200c6d575` | MIT | reward-1 episodes, one per task; policy prompt; tool definitions read from each tool's `get_info()` literal | next step |
 | `traj_mcp_task_tools`, `traj_mcp_all_tools` | Toucan-1.5M (`Kimi-K2` subset, one shard) | Hugging Face `Agent-Ark/Toucan-1.5M` @ `0df3cf37f2ab` | Apache-2.0 | messages and each row's MCP tool definitions. The user questions in this dataset are LLM-written; the tool calls and results are real | next step |

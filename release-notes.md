@@ -27,8 +27,8 @@ date changes.
 On a long conversation the compression step sent every long assistant message to its sidecar,
 one call each, and the history window that runs next then discarded most of them without anyone
 reading them. A 550-turn chat cost several hundred sidecar calls and minutes of latency per
-request. Compression now skips the turns the window will drop unread. The request sent to the
-model is the same as before; savings totals do not change, and the share credited to
+request. Compression now skips the turns the window will drop unread. On the shipped pipeline
+settings the request sent to the model is the same as before; savings totals do not change, and the share credited to
 compression moves to the history window, which is what removed those tokens.
 
 ### Recorded agent sessions as a benchmark workload — Enhancement (OSS)

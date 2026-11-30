@@ -1,7 +1,7 @@
 {
  "seed": 20261130,
- "dataset_sha256": "22e7661bc0e0cba29fcaf6ddbfd75599358d0ff45a8672db814e4f0e12a98037",
- "dataset_bytes": 50907565,
+ "dataset_sha256": "94a1943081eddbcba04bc8e77d67b0425ced601557e649b2cf3a8bd1035358e2",
+ "dataset_bytes": 51650355,
  "tokenizer": "tiktoken o200k_base + chat-format overhead (an estimate of the provider's count; the run reports the provider's own)",
  "long_session_band_tokens": [
   80000,
@@ -52,7 +52,7 @@
    "files": [
     "data/tool-00004-of-00008.parquet"
    ],
-   "note": "SWE-agent sessions (function-calling format); resolved sessions only."
+   "note": "SWE-agent sessions that use native tool calls (many in this set write calls as text and are left out); resolved sessions only."
   },
   "taubench": {
    "dataset": "sierra-research/tau-bench",
@@ -883,52 +883,22 @@
    "source": "swesmith",
    "sessions": 40,
    "requests": 160,
-   "direct_prompt_tokens": 1451526,
+   "direct_prompt_tokens": 1767702,
    "tools_per_request": 3,
    "selected": [
     {
-     "session_id": "adrienverge__yamllint.8513d9b9.combine_file__bxeftelo.ctas6pbv",
-     "checkpoints": [
-      8,
-      16,
-      24,
-      32
-     ],
-     "prompt_tokens": [
-      7028,
-      7726,
-      8613,
-      11743
-     ]
-    },
-    {
-     "session_id": "alecthomas__voluptuous.a7a55f83.combine_file__7jjwdtaj.7ezts3n2",
-     "checkpoints": [
-      8,
-      16,
-      22,
-      30
-     ],
-     "prompt_tokens": [
-      3048,
-      7236,
-      8356,
-      10983
-     ]
-    },
-    {
-     "session_id": "cloudpipe__cloudpickle.6220b0ce.30.6km4pfze",
+     "session_id": "agronholm__exceptiongroup.0b4f4937.pr_95.mz3vj24e",
      "checkpoints": [
       6,
       12,
-      16,
-      22
+      18,
+      24
      ],
      "prompt_tokens": [
-      7342,
-      7953,
-      8288,
-      9494
+      1520,
+      6221,
+      6944,
+      7917
      ]
     },
     {
@@ -944,6 +914,21 @@
       6764,
       7779,
       8278
+     ]
+    },
+    {
+     "session_id": "conan-io__conan.86f29e13.pr_16451.mz3vj24e",
+     "checkpoints": [
+      6,
+      12,
+      16,
+      22
+     ],
+     "prompt_tokens": [
+      2307,
+      5935,
+      10270,
+      11600
      ]
     },
     {
@@ -977,6 +962,21 @@
      ]
     },
     {
+     "session_id": "dask__dask.5f61e423.pr_9578.mz3vj24e",
+     "checkpoints": [
+      6,
+      12,
+      20,
+      26
+     ],
+     "prompt_tokens": [
+      3769,
+      11647,
+      12605,
+      15256
+     ]
+    },
+    {
      "session_id": "dbader__schedule.82a43db1.0.zy3hsep2",
      "checkpoints": [
       4,
@@ -992,63 +992,18 @@
      ]
     },
     {
-     "session_id": "dbader__schedule.82a43db1.10.0vz70b3b",
+     "session_id": "encode__starlette.db5063c2.pr_2231.mz3vj24e",
      "checkpoints": [
-      4,
-      8,
-      14,
-      18
-     ],
-     "prompt_tokens": [
-      2555,
-      8322,
-      8851,
-      9278
-     ]
-    },
-    {
-     "session_id": "dbader__schedule.82a43db1.16.cncjtvea",
-     "checkpoints": [
-      4,
-      10,
-      16,
-      20
-     ],
-     "prompt_tokens": [
-      2479,
-      8544,
-      9192,
-      9638
-     ]
-    },
-    {
-     "session_id": "dbader__schedule.82a43db1.47.fg98na6j",
-     "checkpoints": [
-      4,
-      8,
+      6,
       12,
-      16
-     ],
-     "prompt_tokens": [
-      2745,
-      7256,
-      7514,
-      7872
-     ]
-    },
-    {
-     "session_id": "dbader__schedule.82a43db1.5.zi0qvziu",
-     "checkpoints": [
-      8,
       16,
-      26,
-      34
+      22
      ],
      "prompt_tokens": [
-      10893,
-      11486,
-      12784,
-      13697
+      4893,
+      9862,
+      10095,
+      11053
      ]
     },
     {
@@ -1067,6 +1022,36 @@
      ]
     },
     {
+     "session_id": "getmoto__moto.694ce1f4.pr_5109.mz3vj24e",
+     "checkpoints": [
+      28,
+      56,
+      82,
+      110
+     ],
+     "prompt_tokens": [
+      9523,
+      14550,
+      18172,
+      21692
+     ]
+    },
+    {
+     "session_id": "getmoto__moto.694ce1f4.pr_5321.mz3vj24e",
+     "checkpoints": [
+      18,
+      36,
+      52,
+      70
+     ],
+     "prompt_tokens": [
+      11707,
+      13124,
+      14368,
+      16863
+     ]
+    },
+    {
      "session_id": "getmoto__moto.694ce1f4.pr_7365.mz3vj24e",
      "checkpoints": [
       8,
@@ -1082,18 +1067,48 @@
      ]
     },
     {
-     "session_id": "jaraco__inflect.c079a96a.40.cfx89sl1",
+     "session_id": "iterative__dvc.1d6ea681.pr_8177.mz3vj24e",
      "checkpoints": [
-      4,
-      8,
-      14,
-      18
+      12,
+      24,
+      34,
+      46
      ],
      "prompt_tokens": [
-      3129,
-      8107,
-      9130,
-      9541
+      10441,
+      21343,
+      23734,
+      27879
+     ]
+    },
+    {
+     "session_id": "iterative__dvc.1d6ea681.pr_9585.mz3vj24e",
+     "checkpoints": [
+      14,
+      28,
+      44,
+      58
+     ],
+     "prompt_tokens": [
+      8770,
+      11363,
+      16935,
+      23296
+     ]
+    },
+    {
+     "session_id": "iterative__dvc.1d6ea681.pr_9611.mz3vj24e",
+     "checkpoints": [
+      44,
+      86,
+      128,
+      172
+     ],
+     "prompt_tokens": [
+      20997,
+      32972,
+      52772,
+      68040
      ]
     },
     {
@@ -1112,7 +1127,7 @@
      ]
     },
     {
-     "session_id": "jaraco__inflect.c079a96a.53.1t6ld1j0",
+     "session_id": "jaraco__inflect.c079a96a.71.zy3hsep2",
      "checkpoints": [
       4,
       8,
@@ -1120,104 +1135,14 @@
       18
      ],
      "prompt_tokens": [
-      2595,
-      11203,
-      12121,
-      13351
+      2108,
+      7074,
+      8254,
+      8816
      ]
     },
     {
-     "session_id": "jaraco__inflect.c079a96a.lm_rewrite__0wr810ma.o2iqgttb",
-     "checkpoints": [
-      12,
-      24,
-      38,
-      50
-     ],
-     "prompt_tokens": [
-      9060,
-      10487,
-      14230,
-      19704
-     ]
-    },
-    {
-     "session_id": "jawah__charset_normalizer.1fdd6463.16.978yobaj",
-     "checkpoints": [
-      4,
-      8,
-      12,
-      16
-     ],
-     "prompt_tokens": [
-      2543,
-      6935,
-      7314,
-      8026
-     ]
-    },
-    {
-     "session_id": "jawah__charset_normalizer.1fdd6463.57.48r3rmn2",
-     "checkpoints": [
-      4,
-      8,
-      12,
-      16
-     ],
-     "prompt_tokens": [
-      3043,
-      8664,
-      9790,
-      10458
-     ]
-    },
-    {
-     "session_id": "jawah__charset_normalizer.1fdd6463.59.ddrlq7tu",
-     "checkpoints": [
-      6,
-      12,
-      18,
-      24
-     ],
-     "prompt_tokens": [
-      8489,
-      9339,
-      10502,
-      11688
-     ]
-    },
-    {
-     "session_id": "jd__tenacity.0d40e76f.combine_file__8pa1fxvj.fbdosf9g",
-     "checkpoints": [
-      8,
-      16,
-      26,
-      34
-     ],
-     "prompt_tokens": [
-      10594,
-      12727,
-      15825,
-      21108
-     ]
-    },
-    {
-     "session_id": "mahmoud__boltons.3bfcfdd0.func_pm_ctrl_invert_if__48b5m32l.dseqtjlt",
-     "checkpoints": [
-      14,
-      28,
-      40,
-      54
-     ],
-     "prompt_tokens": [
-      7977,
-      11894,
-      16140,
-      19864
-     ]
-    },
-    {
-     "session_id": "marshmallow-code__apispec.8b421526.69.jwfltrjt",
+     "session_id": "jd__tenacity.0d40e76f.131.zy3hsep2",
      "checkpoints": [
       4,
       10,
@@ -1225,14 +1150,74 @@
       20
      ],
      "prompt_tokens": [
-      2995,
-      8970,
-      10421,
-      11763
+      1758,
+      6818,
+      7720,
+      30239
      ]
     },
     {
-     "session_id": "marshmallow-code__apispec.8b421526.93.lv8h6s57",
+     "session_id": "marshmallow-code__apispec.8b421526.35.zy3hsep2",
+     "checkpoints": [
+      4,
+      8,
+      12,
+      16
+     ],
+     "prompt_tokens": [
+      2049,
+      5646,
+      5985,
+      6585
+     ]
+    },
+    {
+     "session_id": "modin-project__modin.8c7799fd.pr_7189.mz3vj24e",
+     "checkpoints": [
+      8,
+      16,
+      22,
+      30
+     ],
+     "prompt_tokens": [
+      7009,
+      8528,
+      11930,
+      14194
+     ]
+    },
+    {
+     "session_id": "mozilla__bleach.73871d76.pr_691.mz3vj24e",
+     "checkpoints": [
+      10,
+      20,
+      28,
+      38
+     ],
+     "prompt_tokens": [
+      4703,
+      6219,
+      9182,
+      11208
+     ]
+    },
+    {
+     "session_id": "mozilla__bleach.73871d76.pr_720.mz3vj24e",
+     "checkpoints": [
+      6,
+      12,
+      20,
+      26
+     ],
+     "prompt_tokens": [
+      3368,
+      5003,
+      6714,
+      7644
+     ]
+    },
+    {
+     "session_id": "mozillazg__python-pinyin.e42dede5.pr_318.mz3vj24e",
      "checkpoints": [
       6,
       12,
@@ -1240,10 +1225,10 @@
       22
      ],
      "prompt_tokens": [
-      4168,
-      5034,
-      5354,
-      6072
+      1937,
+      9339,
+      9845,
+      12067
      ]
     },
     {
@@ -1307,6 +1292,51 @@
      ]
     },
     {
+     "session_id": "pndurette__gTTS.dbcda4f3.pr_394.mz3vj24e",
+     "checkpoints": [
+      16,
+      34,
+      52,
+      68
+     ],
+     "prompt_tokens": [
+      10556,
+      15191,
+      21970,
+      28637
+     ]
+    },
+    {
+     "session_id": "prettytable__prettytable.ca90b055.pr_312.mz3vj24e",
+     "checkpoints": [
+      8,
+      14,
+      20,
+      28
+     ],
+     "prompt_tokens": [
+      2621,
+      3439,
+      4938,
+      8323
+     ]
+    },
+    {
+     "session_id": "pydantic__pydantic.acb0f10f.pr_4878.mz3vj24e",
+     "checkpoints": [
+      10,
+      20,
+      32,
+      42
+     ],
+     "prompt_tokens": [
+      8681,
+      10546,
+      14561,
+      18196
+     ]
+    },
+    {
      "session_id": "pydantic__pydantic.acb0f10f.pr_8059.mz3vj24e",
      "checkpoints": [
       4,
@@ -1322,37 +1352,22 @@
      ]
     },
     {
-     "session_id": "pyutils__line_profiler.a646bf0f.29.wqxfh0um",
+     "session_id": "pydantic__pydantic.acb0f10f.pr_8285.mz3vj24e",
      "checkpoints": [
-      8,
-      14,
-      20,
-      28
-     ],
-     "prompt_tokens": [
-      5138,
-      5780,
-      6717,
-      7648
-     ]
-    },
-    {
-     "session_id": "spulec__freezegun.5f171db0.67.9c4q8167",
-     "checkpoints": [
-      4,
-      10,
       16,
-      20
+      32,
+      46,
+      62
      ],
      "prompt_tokens": [
-      7764,
-      8121,
-      9085,
-      9635
+      15292,
+      22093,
+      24246,
+      27413
      ]
     },
     {
-     "session_id": "spulec__freezegun.5f171db0.74.61shrq0v",
+     "session_id": "pylint-dev__astroid.b114f6b5.pr_2015.mz3vj24e",
      "checkpoints": [
       4,
       8,
@@ -1360,10 +1375,85 @@
       18
      ],
      "prompt_tokens": [
-      2880,
-      7969,
-      8770,
-      9343
+      2429,
+      5826,
+      9304,
+      10898
+     ]
+    },
+    {
+     "session_id": "pylint-dev__astroid.b114f6b5.pr_2281.mz3vj24e",
+     "checkpoints": [
+      8,
+      16,
+      22,
+      30
+     ],
+     "prompt_tokens": [
+      8303,
+      11428,
+      12695,
+      14068
+     ]
+    },
+    {
+     "session_id": "python-hyper__h11.bed0dd4a.14.zy3hsep2",
+     "checkpoints": [
+      4,
+      10,
+      16,
+      20
+     ],
+     "prompt_tokens": [
+      2043,
+      4699,
+      5302,
+      5764
+     ]
+    },
+    {
+     "session_id": "rustedpy__result.0b855e1e.51.zy3hsep2",
+     "checkpoints": [
+      4,
+      8,
+      14,
+      18
+     ],
+     "prompt_tokens": [
+      2027,
+      11084,
+      11541,
+      12107
+     ]
+    },
+    {
+     "session_id": "seperman__deepdiff.ed252022.pr_496.mz3vj24e",
+     "checkpoints": [
+      10,
+      20,
+      28,
+      38
+     ],
+     "prompt_tokens": [
+      6492,
+      20076,
+      22083,
+      23542
+     ]
+    },
+    {
+     "session_id": "spulec__freezegun.5f171db0.1.zy3hsep2",
+     "checkpoints": [
+      4,
+      8,
+      14,
+      18
+     ],
+     "prompt_tokens": [
+      2505,
+      3834,
+      4822,
+      5430
      ]
     },
     {
@@ -1382,22 +1472,7 @@
      ]
     },
     {
-     "session_id": "theskumar__python-dotenv.2b8635b7.combine_file__qx4471e7.nomnqwai",
-     "checkpoints": [
-      16,
-      32,
-      46,
-      62
-     ],
-     "prompt_tokens": [
-      12444,
-      14912,
-      17698,
-      22836
-     ]
-    },
-    {
-     "session_id": "tox-dev__pipdeptree.c31b6418.57.k7gf5n4n",
+     "session_id": "sqlfluff__sqlfluff.50a1c4b6.pr_5676.mz3vj24e",
      "checkpoints": [
       6,
       12,
@@ -1405,85 +1480,10 @@
       24
      ],
      "prompt_tokens": [
-      2903,
-      9639,
-      10195,
-      11298
-     ]
-    },
-    {
-     "session_id": "tox-dev__pipdeptree.c31b6418.64.kblo04me",
-     "checkpoints": [
-      6,
-      12,
-      16,
-      22
-     ],
-     "prompt_tokens": [
-      5067,
-      5943,
-      6800,
-      9737
-     ]
-    },
-    {
-     "session_id": "tweepy__tweepy.91a41c6e.func_pm_remove_assign__0na9hp3a.t4em0uq6",
-     "checkpoints": [
-      10,
-      20,
-      30,
-      40
-     ],
-     "prompt_tokens": [
-      8450,
-      10721,
-      15305,
-      19525
-     ]
-    },
-    {
-     "session_id": "un33k__python-slugify.872b3750.86.1w7j8xd3",
-     "checkpoints": [
-      4,
-      8,
-      14,
-      18
-     ],
-     "prompt_tokens": [
-      2445,
-      8517,
-      10270,
-      11003
-     ]
-    },
-    {
-     "session_id": "weaveworks__grafanalib.5c3b17ed.19.du3mfoaa",
-     "checkpoints": [
-      10,
-      20,
-      32,
-      42
-     ],
-     "prompt_tokens": [
-      9434,
-      10838,
-      12443,
-      14104
-     ]
-    },
-    {
-     "session_id": "weaveworks__grafanalib.5c3b17ed.86.fg7q7pg5",
-     "checkpoints": [
-      4,
-      10,
-      16,
-      20
-     ],
-     "prompt_tokens": [
-      2703,
-      10305,
-      11421,
-      12087
+      8750,
+      16204,
+      22351,
+      30653
      ]
     }
    ]
@@ -3987,6 +3987,6 @@
    ]
   }
  },
- "direct_prompt_tokens_total": 15589779,
+ "direct_prompt_tokens_total": 15905955,
  "requests_total": 799
 }

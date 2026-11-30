@@ -64,7 +64,8 @@ SOURCES = {
         "dataset": "SWE-bench/SWE-smith-trajectories", "host": "huggingface",
         "revision": "08e109b4a59eaeebf80e4675cd125d42e7ac99a4", "license": "MIT",
         "files": ["data/tool-00004-of-00008.parquet"],
-        "note": "SWE-agent sessions (function-calling format); resolved sessions only.",
+        "note": "SWE-agent sessions that use native tool calls (many in this set write calls "
+                "as text and are left out); resolved sessions only.",
     },
     "sweagent_tools": {
         "dataset": "SWE-agent/SWE-agent", "host": "github",
@@ -215,6 +216,19 @@ def valid_session(messages: list, tools: list) -> bool:
             if m.get("tool_call_id") not in open_ids:
                 return False
     return bool(tools) and all(_TOOL_NAME.match(n) for n in names)
+
+
+def native_tool_calls(messages: list) -> bool:
+    """True when the session really calls its tools through the tool-call field.
+
+    Some function-calling-format datasets hold sessions where the model wrote each call as
+    TEXT (``<function=bash>...``) and the result came back as a user turn. Replaying one
+    with ``tools`` attached is not the request such an agent sends, and its recorded steps
+    all parse as plain replies, so the quality check would have nothing to compare. Every
+    assistant step but the last must carry a tool call, and none may spell one out."""
+    steps = [m for m in messages if m["role"] == "assistant"]
+    return (bool(steps) and all(m.get("tool_calls") for m in steps[:-1])
+            and not any("<function=" in text_of(m.get("content")) for m in steps))
 
 
 def make_session(profile: str, sid: str, source: dict, messages: list, tools: list,
@@ -420,7 +434,8 @@ def build_openhands(cache: Path, want_std: int, want_long: int) -> tuple:
                     continue               # too short for the long set; standard set is full
                 messages = normalise_openhands(raw)
                 steps = assistant_steps(messages)
-                if len(steps) < 9 or not valid_session(messages, tools):
+                if (len(steps) < 9 or not native_tool_calls(messages)
+                        or not valid_session(messages, tools)):
                     continue
                 last_graded = steps[-2]
                 n = count_tokens(messages[:last_graded], tools)
@@ -459,7 +474,8 @@ def build_swesmith(cache: Path, want: int) -> list:
             break
         messages = normalise_swesmith(json.loads(table.column("messages")[pos[tid]].as_py()))
         steps = assistant_steps(messages)
-        if len(steps) < 9 or not valid_session(messages, tools):
+        if (len(steps) < 9 or not native_tool_calls(messages)
+                or not valid_session(messages, tools)):
             continue
         cps = pick_checkpoints(messages)
         if len(cps) != 4 or count_tokens(messages[:cps[-1]], tools) > STANDARD_MAX:

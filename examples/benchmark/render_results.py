@@ -38,6 +38,10 @@ FULL_ROWS = (
     ("cold", "reason", "Maths and logic, first ask", "GSM8K-style items"),
 )
 NOT_MEASURED = (
+    "Budget-driven history compaction (G26, off by default): it acts when a prompt passes 85% "
+    "of the model window. No session here that can be sent to the provider directly gets that "
+    "far: the long chats are about 82% of a 128K window, and the gateway refuses longer coding "
+    "sessions on its own size estimate.",
     "Ops and incident agents: the public trajectory set for them (ITBench-Trajectories) is "
     "licensed non-commercial.",
     "Deep-research agents: BrowseComp-Plus trajectories carry no licence and GAIA is gated.",
@@ -51,6 +55,9 @@ GROUP_NAMES = {
     "G12": "Reasoning budget", "G25": "Adaptive reasoning", "G20": "Prompt optimiser",
     "G09": "Context schema", "G11": "Output format", "G02": "Template registry",
 }
+# Not a traffic mix: the same requests sent over and over, to show the cache lever. Listed,
+# never ranked.
+INSTRUMENT_SLICES = ("cache",)
 # Groups that are on in the default config. Anything else needs an opt-in.
 DEFAULT_ON = {"G01", "G05", "G06", "G08", "G10", "G14", "G16", "G19", "G21", "G22"}
 CANNOT_FIRE = {
@@ -63,6 +70,37 @@ CANNOT_FIRE = {
 
 def _f(v, suffix="%", nd=1) -> str:
     return "unreported" if v is None else f"{v:.{nd}f}{suffix}"
+
+
+def _check_text(s: dict) -> str:
+    by = s.get("graded_by") or {}
+    parts = ", ".join(f"{by[k]} {label}" for k, label in
+                      (("rule", "by rule"), ("judge", "by judge"), ("ungraded", "ungraded"))
+                      if by.get(k))
+    kind = "gold answer" if "accuracy_pct" in s else "next step"
+    if "accuracy_pct" in s:
+        acc = s["accuracy_pct"]
+        parts += f"; correct: direct {_f(acc['direct'])}, proxy {_f(acc['proxy'])}"
+    return f"{kind} ({parts})" if parts else kind
+
+
+def unpublishable(traj: dict | None, full: dict | None) -> list:
+    """Why these artifacts must not be published as results, or an empty list."""
+    why = []
+    for s in (traj or {}).get("scenarios", []):
+        if not s["complete"]:
+            why.append(f"{s['profile']} [{s['config_arm']}]: requests are missing")
+        if s["stable"] is False:
+            why.append(f"{s['profile']} [{s['config_arm']}]: passes differ by more than 2 "
+                       "points; enlarge the sample or rerun")
+    meta = (traj or {}).get("meta") or {}
+    for key, label in (("errored", "calls raised"), ("stopped_at_cap", "the spend cap was hit"),
+                       ("abort", "a lever did not fire")):
+        if meta.get(key):
+            why.append(f"recorded sessions: {label}")
+    if full is not None and not (full.get("meta") or {}).get("complete", True):
+        why.append("the existing-workloads run is incomplete")
+    return why
 
 
 def scenario_rows(traj: dict | None, full: dict | None) -> list:
@@ -83,7 +121,7 @@ def scenario_rows(traj: dict | None, full: dict | None) -> list:
             "regress": s["regression_rate_pct"], "graded": s["graded_requests"],
             "noise": s["noise_floor_pct"], "noise_n": s["noise_n"],
             "cost": s["cost_saving_held_pct"], "cost_ca": s["cost_saving_cache_aware_held_pct"],
-            "check": "gold answer" if "accuracy_pct" in s else "next step",
+            "check": _check_text(s), "instrument": False,
             "complete": s["complete"], "stable": s["stable"], "run": "recorded sessions",
             "passes": len(s["passes"]),
         })
@@ -107,6 +145,7 @@ def scenario_rows(traj: dict | None, full: dict | None) -> list:
                     "cost": b.get("cost_saving_pct"),
                     "cost_ca": b.get("cost_saving_cache_aware_pct"),
                     "check": "tool trajectory" if slice_name == "agentic" else "facts",
+                    "instrument": slice_name in INSTRUMENT_SLICES,
                     "complete": bool((full.get("meta") or {}).get("complete", True)),
                     "stable": None, "run": f"existing workloads ({prov})", "passes": 1,
                 })
@@ -141,15 +180,24 @@ def technique_rows(traj: dict | None) -> list:
     return rows
 
 
-def render(traj: dict | None, full: dict | None, commit: str, date: str) -> str:
+def render(traj: dict | None, full: dict | None, commit: str, date: str,
+           draft: list = None) -> str:
     meta = (traj or {}).get("meta") or {}
-    srows, trows = scenario_rows(traj, full), technique_rows(traj)
+    allrows, trows = scenario_rows(traj, full), technique_rows(traj)
+    srows = [r for r in allrows if not r["instrument"]]
+    instruments = [r for r in allrows if r["instrument"]]
     nonpos = sum(1 for r in srows if r["held"] is None or r["held"] <= 0)
     L = []
     L.append("# Benchmark results: savings by scenario and by technique")
     L.append("")
-    L.append(f"Run date {date}. Code at commit `{commit}`. Model `{meta.get('model', 'gpt-4o-mini')}` "
-             f"on both arms, temperature 0"
+    if draft:
+        L.append("**DRAFT, NOT FOR PUBLICATION.** " + "; ".join(draft) + ".")
+        L.append("")
+    served = sorted({m for s in (traj or {}).get("scenarios", [])
+                     for m in s.get("served_models") or []})
+    L.append(f"Run date {date}. Code at commit `{commit}`. Both arms request "
+             f"`{meta.get('model', 'unknown')}` at temperature 0"
+             + (f"; the proxy served {', '.join('`' + m + '`' for m in served)}" if served else "")
              + (f", reached through `{meta['direct_route']}`" if meta.get("direct_route") else "")
              + f". Prices as of {meta.get('prices_as_of', '?')}.")
     L.append("")
@@ -157,9 +205,10 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str) -> str:
              "proxy, on identical requests, and counts every provider call the proxy made for a "
              "request (a history summary is a billed call too).")
     L.append("")
-    L.append("**Quality-held saving** is the figure to quote. A request whose quality check failed "
-             "contributes no saving. A request where the proxy used more tokens counts in full, as "
-             "a loss. The raw saving is shown beside it.")
+    L.append("**Quality-held saving** is the figure to quote. A request counts its saving only "
+             "when a quality check ran on it and passed; a failed or unchecked request counts none. "
+             "A request where the proxy used more tokens counts in full, as a loss. The raw saving "
+             "is shown beside it. The same rule applies to every row.")
     L.append("")
     L.append("## What these numbers do not show")
     L.append("")
@@ -190,6 +239,12 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str) -> str:
                  f"{regress} ({noise}) | {_f(r['cost'])} | {_f(r['cost_ca'])} | {r['check']} | "
                  f"{r['dataset']} |")
     L.append("")
+    if instruments:
+        L.append("Not ranked, because it is an instrument and not a mix of traffic: "
+                 + "; ".join(f"{r['scenario']} ({r['run']}): raw {_f(r['raw'])}, quality-held "
+                             f"{_f(r['held'])} over {r['requests']} requests"
+                             for r in instruments) + ".")
+        L.append("")
     L.append("Reading the columns: *Across passes* is the lowest and highest of the proxy "
              "passes (the bold figure is their median). *95% interval* resamples whole sessions. "
              "*Failed check* is the share of graded requests where the proxy arm's answer failed; "
@@ -288,14 +343,21 @@ def main() -> int:
     ap.add_argument("--commit", required=True)
     ap.add_argument("--date", required=True)
     ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--draft", action="store_true",
+                    help="write even incomplete or unstable results, labelled as a draft")
     args = ap.parse_args()
     traj = json.loads(Path(args.trajectories).read_text(encoding="utf-8")) if args.trajectories else None
     full = json.loads(Path(args.full).read_text(encoding="utf-8")) if args.full else None
     if not traj and not full:
         print("ERROR: give --trajectories and/or --full")
         return 1
-    Path(args.out).write_text(render(traj, full, args.commit, args.date), encoding="utf-8",
-                              newline="\n")
+    problems = unpublishable(traj, full)
+    if problems and not args.draft:
+        print("ERROR: these results must not be published:\n  " + "\n  ".join(problems)
+              + "\n  Rerun them, or write a labelled draft with --draft.")
+        return 2
+    Path(args.out).write_text(render(traj, full, args.commit, args.date, draft=problems),
+                              encoding="utf-8", newline="\n")
     print(f"wrote {args.out}")
     return 0
 

@@ -599,6 +599,13 @@ def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_toke
     opt = data.get("_token_opt") or {}
     z = opt.get("tokens_provider_billed")
     cache_hit = bool(opt.get("cache_hit"))
+    # A cache hit or a rules bypass made no provider call, so zero is the true count. Any
+    # other response without a billed count is UNKNOWN: reading it as zero would record a
+    # 100% saving. The pair is raised instead, and the run reports itself incomplete.
+    no_provider_call = cache_hit or bool(opt.get("bypassed"))
+    if z is None and not no_provider_call:
+        raise RuntimeError("the proxy reported no provider-billed prompt tokens for a request "
+                           "that was not a cache hit or a bypass; it cannot be counted")
     prompt_tokens = int(z) if (z is not None and not cache_hit) else 0
     completion_tokens = 0 if cache_hit else int(opt.get("response_tokens") or 0)
     # Every provider call the request paid for, when it paid for more than one (a history
@@ -608,6 +615,11 @@ def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_toke
     provider_calls = [] if cache_hit else [c for c in (opt.get("provider_calls") or [])
                                            if isinstance(c, dict)]
     cache_read = opt.get("cache_read_tokens")
+    if provider_calls and all(c.get("side") for c in provider_calls):
+        # Only side calls were listed: the call that served the answer is still billed.
+        provider_calls = provider_calls + [{
+            "model": opt.get("routed_model") or model, "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens, "cached_tokens": cache_read or 0}]
     if provider_calls:
         prompt_tokens = sum(int(c.get("prompt_tokens") or 0) for c in provider_calls)
         completion_tokens = sum(int(c.get("completion_tokens") or 0) for c in provider_calls)
@@ -720,9 +732,10 @@ def _blank():
             # two sides always cover the same requests. A separate column: `a_cost` /
             # `b_cost` / `cost_saving_pct` stay list-price, exactly as calibrated.
             "a_cost_cache_aware": 0.0, "b_cost_cache_aware": 0.0, "cache_aware_pairs": 0,
-            # Proxy-arm prompt tokens with the saving of every request that FAILED its
-            # check taken back out (such a request counts at the direct arm's tokens). The
-            # ranked results table uses this; `b_prompt` / `token_saving_pct` are unchanged.
+            # Proxy-arm prompt tokens as they count toward the quality-held saving: a
+            # request counts its saving only when a check ran on it and passed (the same
+            # rule as the recorded-session workload). The ranked results table uses this;
+            # `b_prompt` / `token_saving_pct` are unchanged.
             "b_prompt_held": 0,
             # (profile, label) pairs already counted toward facts_checked. Internal to
             # aggregation; _finalize strips it before anything is serialised.
@@ -783,9 +796,9 @@ def _accumulate(bucket, rec):
             bucket[f"{arm}_{half}_n"] += 1
             if val:
                 bucket[f"{arm}_{half}"] += int(val)
-    _failed = rec["facts"]["graded"] and not rec["facts"]["passed"]
-    bucket["b_prompt_held"] += (max(rec["a"]["prompt_tokens"], rec["b"]["prompt_tokens"])
-                                if _failed else rec["b"]["prompt_tokens"])
+    _held = rec["facts"]["graded"] and rec["facts"]["passed"]
+    bucket["b_prompt_held"] += (rec["b"]["prompt_tokens"] if _held else
+                                max(rec["a"]["prompt_tokens"], rec["b"]["prompt_tokens"]))
     a_ca, b_ca = rec["a"].get("cost_cache_aware"), rec["b"].get("cost_cache_aware")
     if a_ca is not None and b_ca is not None and rec["a"].get("_billed", True):
         bucket["a_cost_cache_aware"] += a_ca

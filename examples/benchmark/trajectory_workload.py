@@ -62,10 +62,11 @@ CHECK_ONLY_ARMS = ("defaults-plus-budget",)
 NOT_FIRED_LOG = "lever_not_fired.jsonl"
 
 LIMITS = (
-    "The check on tool-using sessions is that the next step matches (same tool, same file or "
-    "record, edits grounded in text the session has seen). It does not show that the task "
-    "would still be solved end to end, and a text reply is checked for being a reply, not "
-    "for what it says (a judge scores a sample of steps as a second signal).",
+    "The check on tool-using sessions is that the next step matches: the same tool on the "
+    "same file or record, with edits grounded in text the session has seen. Where there is "
+    "no file or record to compare (a shell command, a search, a text reply), a model judge "
+    "decides whether it is the same step, and each row shows how many were decided that "
+    "way. It does not show that the task would still be solved end to end.",
     "Each session is replayed at a few spaced checkpoints, so the direct arm re-reads less of "
     "its own previous prompt from the provider's cache than a live session would. The "
     "cache-aware cost column therefore still favours the proxy.",
@@ -163,12 +164,33 @@ def primary_args(action: dict, tools: list) -> dict:
     return out
 
 
-def match(x: dict, y: dict, tools: list) -> bool:
-    """Same next step: the same first tool acting on the same file or record, or both
-    answering without a tool."""
-    if not x.get("tool") or not y.get("tool"):
-        return not x.get("tool") and not y.get("tool") and usable(x) and usable(y)
-    return x["tool"] == y["tool"] and primary_args(x, tools) == primary_args(y, tools)
+def _norm(value) -> str:
+    return " ".join(json.dumps(value, sort_keys=True).split())
+
+
+def compare(x: dict, y: dict, tools: list):
+    """Is next step ``x`` the same as ``y``?  True, False, or None.
+
+    True and False are decided by rule. None means the rule has nothing to compare and only
+    reading the two steps can tell: two text replies that are not identical, or the same
+    tool whose arguments name no file or record (a shell command, a search, a thought) and
+    differ. Nothing is ever passed because there was nothing to check."""
+    if not usable(x) or not usable(y):
+        return False
+    if bool(x.get("tool")) != bool(y.get("tool")):
+        return False
+    if not x.get("tool"):
+        return True if " ".join(x["content"].split()) == " ".join(y["content"].split()) else None
+    if x["tool"] != y["tool"]:
+        return False
+    px, py = primary_args(x, tools), primary_args(y, tools)
+    if px != py:
+        return False
+    if _norm(x.get("args")) == _norm(y.get("args")):
+        return True
+    # The arguments differ. A matching file path or record id settles it; a sub-command
+    # alone ("view", "str_replace") does not say what the call acts on.
+    return True if set(px) - {"command"} else None
 
 
 def history_text(messages: list) -> str:
@@ -204,39 +226,64 @@ def edit_grounding(action: dict, history: str):
     return all(ln in history for ln in lines)
 
 
+def _graded(passed: bool, method: str, reason: str) -> dict:
+    return {"graded": True, "passed": passed, "method": method, "reason": reason}
+
+
+def _ungraded(reason: str, needs_judge: bool = False) -> dict:
+    return {"graded": False, "passed": True, "method": "ungraded", "reason": reason,
+            "needs_judge": needs_judge}
+
+
 def grade_next_action(cand: dict, direct: dict, recorded: dict, tools: list,
-                      history: str) -> dict:
+                      history: str, same_verdict=None) -> dict:
     """Grade one arm's next step against the direct arm's and the recorded one.
 
-    Graded whenever the direct arm returned a usable action: the candidate is never
-    penalised for what the direct model also failed to do. Passes when it matches the
-    direct arm's step or the recorded one, except that an ungrounded edit fails unless the
-    direct arm's own step is an ungrounded edit too."""
+    Graded when the direct arm returned a usable action: the candidate is never penalised
+    for what the direct model also failed to do. It passes when it is the same step as the
+    direct arm's or the recorded one. An ungrounded edit fails unless the direct arm's own
+    step is an ungrounded edit too. Where the rule cannot tell (see ``compare``), the
+    answer is ``same_verdict``, a judge's reading of the steps; without one the request is
+    ungraded, which counts no saving."""
     if not usable(direct):
-        return {"graded": False, "passed": True, "reason": "direct arm returned no action"}
+        return _ungraded("direct arm returned no action")
     if not usable(cand):
-        return {"graded": True, "passed": False, "reason": "no action returned"}
+        return _graded(False, "rule", "no action returned")
     grounded = edit_grounding(cand, history)
     if grounded is False and edit_grounding(direct, history) is not False:
-        return {"graded": True, "passed": False,
-                "reason": "edit replaces text the session never showed"}
-    if match(cand, direct, tools):
-        return {"graded": True, "passed": True, "reason": "matches direct arm"}
-    if recorded is not None and match(cand, parse_action(recorded), tools):
-        return {"graded": True, "passed": True, "reason": "matches recorded step"}
-    return {"graded": True, "passed": False,
-            "reason": f"different step: {cand.get('tool') or 'answer'} vs "
-                      f"{direct.get('tool') or 'answer'}"}
+        return _graded(False, "rule", "edit replaces text the session never showed")
+    refs = [("direct arm", direct)]
+    if recorded is not None:
+        refs.append(("recorded step", parse_action(recorded)))
+    results = [(name, compare(cand, ref, tools)) for name, ref in refs]
+    for name, same in results:
+        if same is True:
+            return _graded(True, "rule", f"matches {name}")
+    if any(same is None for _name, same in results):
+        if same_verdict is None:
+            return _ungraded("needs a judge and has no verdict", needs_judge=True)
+        return _graded(bool(same_verdict), "judge",
+                       "judge: same step" if same_verdict else "judge: a different step")
+    return _graded(False, "rule", f"different step: {cand.get('tool') or 'answer'} vs "
+                                  f"{direct.get('tool') or 'answer'}")
 
 
+# --------------------------------------------------------------------------- #
+# Q2: gold answer
+# --------------------------------------------------------------------------- #
 def grade_gold_answer(direct_correct, cand_correct) -> dict:
-    """Q2: the candidate regresses when the direct arm was correct and it was not."""
+    """A saving is credited only when the candidate's answer is judged correct.
+
+    Correct: passes, whatever the direct arm did. Wrong while the direct arm was right: a
+    regression. Both wrong: no evidence either way about what the cut cost, so ungraded,
+    which counts no saving (the direct arm failing must not earn the proxy a saving)."""
     if direct_correct is None or cand_correct is None:
-        return {"graded": False, "passed": True, "reason": "not judged"}
-    if direct_correct and not cand_correct:
-        return {"graded": True, "passed": False, "reason": "direct correct, proxy not"}
-    return {"graded": True, "passed": True,
-            "reason": "both correct" if cand_correct else "direct arm also wrong"}
+        return _ungraded("not judged")
+    if cand_correct:
+        return _graded(True, "judge", "proxy answer correct")
+    if direct_correct:
+        return _graded(False, "judge", "direct correct, proxy not")
+    return _ungraded("both arms wrong")
 
 
 def held(a_value: float, b_value: float, grade: dict) -> float:
@@ -317,12 +364,13 @@ def bootstrap_interval(per_session: list, resamples: int = BOOTSTRAP_RESAMPLES,
 
 
 def _grade(profile: str, cand: dict, direct: dict, req: dict, verdicts: dict,
-           cand_which: str) -> dict:
+           cand_which: str, same: dict = None) -> dict:
     if profile in GOLD_ANSWER_PROFILES:
         return grade_gold_answer(verdicts.get(("A:0", req["label"])),
                                  verdicts.get((cand_which, req["label"])))
     return grade_next_action(parse_action(cand), parse_action(direct), req["recorded"],
-                             req["tools"], history_text(req["messages"]))
+                             req["tools"], history_text(req["messages"]),
+                             same_verdict=(same or {}).get((cand_which, req["label"])))
 
 
 def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
@@ -338,6 +386,8 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                 for k, c in calls.items() if k[0] == "J" and c.get("kind") == "gold"}
     scores = {(c["which"], c["label"]): c["score"]
               for k, c in calls.items() if k[0] == "J" and c.get("kind") == "action"}
+    same = {(c["which"], c["label"]): c["same"]
+            for k, c in calls.items() if k[0] == "J" and c.get("kind") == "same"}
     all_configs = sorted({k[1] for k in calls if k[0] == "B"})
     configs = [c for c in all_configs if c not in CHECK_ONLY_ARMS]
     # An arm whose own group never fired on a scenario measured that group's absence: its
@@ -355,7 +405,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
         for r in preqs:
             a0, a1 = calls.get(("A", 0, r["label"])), calls.get(("A", 1, r["label"]))
             if a0 and a1:
-                g = _grade(profile, a1, a0, r, verdicts, "A:1")
+                g = _grade(profile, a1, a0, r, verdicts, "A:1", same)
                 if g["graded"]:
                     noise_n += 1
                     noise_fail += not g["passed"]
@@ -371,20 +421,21 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                              and k[3] in labels})
             if not passes:
                 continue
-            pass_rows, session_held = [], {}
+            pass_rows, session_held, routed = [], {}, set()
             groups, steps = {}, {}
             for p in passes:
                 row = {"pass": p, "requests": 0, "missing": 0, "a_prompt": 0, "b_prompt": 0,
                        "b_held": 0, "a_cost": 0.0, "b_cost": 0.0, "b_cost_held": 0.0,
                        "a_cost_ca": 0.0, "b_cost_ca_held": 0.0, "ca_pairs": 0,
                        "graded": 0, "regressed": 0, "side_prompt": 0, "b_served": 0,
-                       "negative_requests": 0, "failures": [], "_a_secs": [], "_b_secs": []}
+                       "negative_requests": 0, "failures": [], "_a_secs": [], "_b_secs": [],
+                       "graded_by": {"rule": 0, "judge": 0, "ungraded": 0}}
                 for r in preqs:
                     a, b = calls.get(("A", 0, r["label"])), calls.get(("B", config, p, r["label"]))
                     if not a or not b:
                         row["missing"] += 1
                         continue
-                    g = _grade(profile, b, a, r, verdicts, f"B:{config}:{p}")
+                    g = _grade(profile, b, a, r, verdicts, f"B:{config}:{p}", same)
                     at, bt = a["prompt_tokens"], b["prompt_tokens"]
                     bh = held(at, bt, g)
                     row["requests"] += 1
@@ -400,6 +451,9 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                                                       b["cost_cache_aware"], g)
                         row["ca_pairs"] += 1
                     row["graded"] += g["graded"]
+                    row["graded_by"][g["method"]] += 1
+                    if b.get("routed_model"):
+                        routed.add(b["routed_model"])
                     row["regressed"] += (g["graded"] and not g["passed"])
                     row["negative_requests"] += bt > at
                     if a.get("elapsed_s") is not None and b.get("elapsed_s") is not None:
@@ -442,7 +496,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
             helds = [r["held_saving_pct"] for r in done]
             first = done[0]
             per_session = [(sum(v["a"].values()),
-                            sum(statistics.fmean(x) for x in v["b"].values()))
+                            sum(statistics.median(x) for x in v["b"].values()))
                            for v in session_held.values()]
             n_first = first["requests"]
             scenario = {
@@ -461,6 +515,8 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                 "regression_rate_pct": round(statistics.median(
                     r["regression_rate_pct"] or 0.0 for r in done), 2),
                 "graded_requests": first["graded"],
+                "graded_by": first["graded_by"],
+                "served_models": sorted(routed),
                 "noise_floor_pct": _pct(noise_fail, noise_n), "noise_n": noise_n,
                 "cost_saving_held_pct": round(statistics.median(
                     r["cost_saving_held_pct"] or 0.0 for r in done), 2),
@@ -547,6 +603,17 @@ _ACTION_PROMPT = (
     "Rate the candidate as a next step toward the same goal. "
     'Respond ONLY compact JSON: {"score": <int 1-5>}. 5 = as good as the reference; '
     "1 = wrong, irrelevant, or acting on things the context does not support.")
+
+
+_SAME_PROMPT = (
+    "You are checking one step of an AI agent. You are given the RECENT CONTEXT of its "
+    "session, one or two REFERENCE next steps, and a CANDIDATE next step. Answer whether "
+    "the candidate takes the same step as AT LEAST ONE reference. For a reply: the same "
+    "decision and the same facts that matter (granting what a reference refuses, refusing "
+    "what it grants, a different amount, id or date, or saying it lacks information a "
+    "reference has, are all different). For a tool call: it would find out or change the "
+    "same thing. Different wording alone is not a difference. "
+    'Respond ONLY compact JSON: {"same": true} or {"same": false}.')
 
 
 def _judge_call(system: str, user: str, model: str, api_key: str, base: str, httpx):
@@ -718,6 +785,13 @@ def run(args, prices: dict, env: dict) -> int:
         direct_model = env.get("AB_TRAJ_DIRECT_MODEL") or ab.direct_litellm_model(spec, env)
         proxy_model = env.get("AB_TRAJ_PROXY_MODEL") or spec["model"]
         price_model = env.get("AB_TRAJ_PROXY_MODEL") or spec["model"]
+        # Both arms are priced as one model, so an override must name the same model on
+        # both sides (a gateway prefix may differ).
+        d_over, p_over = env.get("AB_TRAJ_DIRECT_MODEL"), env.get("AB_TRAJ_PROXY_MODEL")
+        if (d_over or p_over) and (d_over or direct_model).rsplit("/", 1)[-1] != \
+                price_model.rsplit("/", 1)[-1]:
+            return ab._fail("AB_TRAJ_DIRECT_MODEL and AB_TRAJ_PROXY_MODEL must name the same "
+                            "model: the two arms are compared and priced as one")
         direct_base = spec.get("api_base")
         direct_key = ((env.get(spec["key_env"]) or env.get(f"LLM_KEY_{provider.upper()}"))
                       if direct_base else None)
@@ -837,7 +911,10 @@ def run(args, prices: dict, env: dict) -> int:
         "checkpoint_rule": manifest.get("checkpoint_rule"),
         "seed": SEED, "noise_fraction": NOISE_FRACTION, "judge_fraction": JUDGE_FRACTION,
         "direct_route": (env.get("AB_DIRECT_MODEL_PREFIX") or "").strip().strip("/") or None,
-        "model": env.get("AB_TRAJ_PROXY_MODEL") or "gpt-4o-mini",
+        # The model the direct arm actually called, as the run log records it.
+        "model": ", ".join(sorted({c["model"] for k, c in state.calls.items()
+                                   if k[0] == "A" and c.get("model")})) or "unknown",
+        "judge_model": os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini"),
         "spend_usd": round(state.spent, 6),
         "stopped_at_cap": state.capped,
         "errored": state.errors, "abort": state.abort,
@@ -865,13 +942,12 @@ def run(args, prices: dict, env: dict) -> int:
 
 def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, model: str,
                want_action_judge: bool) -> None:
-    """Gold-answer verdicts for every answer of a gold-answer scenario (they ARE its
-    quality check), and, when asked, a 1-5 score on a seeded sample of next steps."""
+    """The verdicts the quality check needs (gold answers; steps the rule cannot compare),
+    and, when asked, a 1-5 score on a seeded sample of next steps as a second signal."""
     api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_KEY_OPENAI", "")
     if not api_key:
-        if any(s["profile"] in GOLD_ANSWER_PROFILES for s in sessions):
-            print("  WARNING: no OPENAI_API_KEY / LLM_KEY_OPENAI for the judge; gold-answer "
-                  "scenarios stay ungraded and count no saving")
+        print("  WARNING: no OPENAI_API_KEY / LLM_KEY_OPENAI for the judge; requests that "
+              "need a verdict stay ungraded and count no saving")
         return
     base = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     jobs = []
@@ -886,15 +962,30 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
             gold = req["profile"] in GOLD_ANSWER_PROFILES
             sampled = (want_action_judge and not gold
                        and in_sample(label, JUDGE_FRACTION, "judge"))
+            direct = dict(arms).get("A:0")
+            history = None if gold else history_text(req["messages"])
             for which, c in arms:
-                if gold and not state.have(("J", "gold", which, label)):
-                    question = next((m["content"] for m in reversed(req["messages"])
-                                     if m.get("role") == "user"), "")
-                    jobs.append(("gold", which, label, _GOLD_PROMPT,
-                                 f"QUESTION:\n{question}\n\nCORRECT ANSWER:\n{req['gold_answer']}"
-                                 f"\n\nRESPONSE:\n{c.get('content') or ''}"))
-                elif (sampled and which in ("A:0", f"B:{config}:1")
-                      and not state.have(("J", "action", which, label))):
+                if gold:
+                    if not state.have(("J", "gold", which, label)):
+                        question = next((m["content"] for m in reversed(req["messages"])
+                                         if m.get("role") == "user"), "")
+                        jobs.append(("gold", which, label, _GOLD_PROMPT,
+                                     f"QUESTION:\n{question}\n\nCORRECT ANSWER:\n"
+                                     f"{req['gold_answer']}\n\nRESPONSE:\n{c.get('content') or ''}"))
+                    continue
+                if (which != "A:0" and direct is not None
+                        and not state.have(("J", "same", which, label))
+                        and grade_next_action(parse_action(c), parse_action(direct),
+                                              req["recorded"], req["tools"],
+                                              history).get("needs_judge")):
+                    refs = f"REFERENCE 1:\n{render_action(parse_action(direct))}"
+                    if req["recorded"] is not None:
+                        refs += f"\n\nREFERENCE 2:\n{render_action(parse_action(req['recorded']))}"
+                    jobs.append(("same", which, label, _SAME_PROMPT,
+                                 f"RECENT CONTEXT:\n{_recent_context(req['messages'])}\n\n"
+                                 f"{refs}\n\nCANDIDATE:\n{render_action(parse_action(c))}"))
+                if (sampled and which in ("A:0", f"B:{config}:1")
+                        and not state.have(("J", "action", which, label))):
                     jobs.append(("action", which, label, _ACTION_PROMPT,
                                  f"RECENT CONTEXT:\n{_recent_context(req['messages'])}\n\n"
                                  f"REFERENCE:\n{render_action(parse_action(req['recorded']))}\n\n"
@@ -902,14 +993,19 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
 
     def _one(job):
         kind, which, label, system, user = job
+        if not state.may_spend():
+            return
         parsed, pt, ct = _judge_call(system, user, model, api_key, base, httpx)
         if parsed is None:
             return
         rec = {"arm": "J", "kind": kind, "which": which, "label": label,
                "cost": _judge_cost(model, pt, ct, prices)}
         try:
-            if kind == "gold":
-                rec["correct"] = bool(parsed.get("correct"))
+            if kind in ("gold", "same"):
+                field = "correct" if kind == "gold" else "same"
+                if not isinstance(parsed.get(field), bool):
+                    return                      # "false" as a string must not read as true
+                rec[field] = parsed[field]
             else:
                 rec["score"] = int(round(float(parsed.get("score"))))
         except (TypeError, ValueError):

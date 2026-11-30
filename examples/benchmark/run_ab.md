@@ -299,22 +299,34 @@ the dataset, and neither arm can wander off down a different path, which is what
 tool loop's figure swing from run to run. The proxy cache is bypassed (`x_no_cache`): each step of
 a session is a new request.
 
-**Quality check, fixed before any paid run.**
+**Quality check, fixed before the published run.**
 
-- *Next step* (tool-using sessions): the proxy arm passes when its step matches the direct arm's
-  or the recorded one: the same tool acting on the same file or record, or both answering without
-  a tool. An edit that replaces text the session never showed fails, unless the direct arm did the
-  same. It is graded whenever the direct arm returned a usable step.
-- *Gold answer* (LongMemEval): a judge marks each arm's answer against the dataset's answer; the
-  proxy arm regresses when the direct arm was right and it was not.
+- *Next step* (tool-using sessions): the proxy arm passes when its step is the same as the direct
+  arm's or the recorded one. A rule decides what it can: a different tool, a different file or
+  record, or a tool call where a reply was expected fails; the same file or record, or identical
+  steps, pass. Where there is nothing to compare (two differently worded replies, or the same tool
+  with arguments naming no file or record, such as a shell command or a search), a model judge
+  reads both and says whether they take the same step. A request with no verdict is **ungraded**.
+  An edit that replaces text the session never showed fails, unless the direct arm did the same.
+  Only requests where the direct arm returned a usable step are graded.
+- *Gold answer* (LongMemEval): a judge marks each arm's answer against the dataset's answer. The
+  proxy arm passes when its answer is correct, regresses when the direct arm was right and it was
+  not, and is ungraded when both were wrong. Both arms' accuracy is printed beside the row.
 - *Noise floor:* the direct arm answers a seeded quarter of the requests a second time, graded the
   same way against its first answer. That rate is printed beside the proxy arm's.
 - `--judge` adds a 1-to-5 score on a seeded fifth of the steps, as a second signal only.
 
-**What is reported.** The *quality-held saving*: a request whose check failed (or could not be
-graded) contributes no saving, and a request where the proxy arm used more tokens counts in full.
+Each row says how many requests were decided by rule, by the judge, or left ungraded. The judge
+is a model reading another model's output: treat a row decided mostly by judge accordingly.
+
+**What is reported.** The *quality-held saving*: a request counts its saving only when a check
+ran on it and passed; a failed or ungraded request contributes none, and a request where the proxy arm used more tokens counts in full.
 The raw saving is shown beside it. `--passes N` repeats the proxy arm; the median is reported with
 the lowest and highest pass and a 95% interval from resampling whole sessions.
+
+The renderer refuses to write results that are incomplete, hit the spend cap, or whose passes
+differ by more than 2 points (`--draft` writes them labelled as a draft). The repeated-question
+burst is listed outside the ranking: it is an instrument for the cache lever, not a mix of traffic.
 
 **Limits, stated on every result.** Matching the next step does not show the task would still be
 solved end to end. With a few spaced checkpoints the direct arm re-reads less of its own previous
