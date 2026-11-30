@@ -358,12 +358,24 @@ class G01Compression:
             roles.append("user")
         compressible_roles = tuple(roles)
 
+        # Turns the history window (G10, later in this stage) will drop without anyone
+        # reading them: not sent to the model, not shown to its summariser. Compressing
+        # them is a sidecar call each for text that is then thrown away. On a long chat
+        # that was hundreds of calls and minutes per request, and it credited this group
+        # with tokens the window removes anyway.
+        try:
+            from middleware.g10_memory import turns_window_will_drop_unread
+            dropped_unread = turns_window_will_drop_unread(ctx)
+        except Exception as exc:  # noqa: BLE001 — a failed prediction means "compress as before"
+            logger.debug("[%s] G01 could not ask the history window: %s", ctx.request_id, exc)
+            dropped_unread = set()
+
         # Index of every message this pass actually rewrote, so the cacheable-prefix guard
         # below can accept or reject candidates INDIVIDUALLY instead of all-or-nothing.
         changed_indices: List[int] = []
         for _i, msg in enumerate(ctx.messages):
             role = msg.get("role", "")
-            if role in compressible_roles:
+            if role in compressible_roles and _i not in dropped_unread:
                 content = msg.get("content", "")
                 min_chars = cfg.get("min_chars_to_compress", 100)
                 reduction_threshold = cfg.get("reduction_threshold", 0.95)

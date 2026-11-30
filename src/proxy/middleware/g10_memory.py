@@ -26,6 +26,7 @@ from middleware import langfuse_tracing
 from middleware.history_utils import (
     safe_window_split as _safe_window_split,
     summarise_turns as _summarise,
+    window_unread_indices as _window_unread_indices,
 )
 from savings.calculator import count_messages_tokens
 from cache.redis_pool import get_redis as _get_redis
@@ -498,6 +499,22 @@ class G10Memory:
                 )
         except Exception as exc:
             logger.warning("G10 Qdrant skills retrieval failed: %s", exc)
+
+
+def turns_window_will_drop_unread(ctx: RequestContext) -> set:
+    """Indices into ``ctx.messages`` of the turns this group's sliding window is about to
+    drop without anyone reading them. For stages that run BEFORE G10 and pay per message.
+
+    Empty whenever the plain sliding window will not be what runs: the group is off or
+    skipped for this request, or the request carries a session id (history is then merged
+    from stored state, so the list seen here is not the list the window will cut).
+    """
+    cfg = ctx.config.get("groups", {}).get("G10_memory", {})
+    if not cfg.get("enabled", False) or GROUP in (getattr(ctx, "skip_groups", None) or []):
+        return set()
+    if ctx.params.get("session_id") or ctx.params.get("x_session_id"):
+        return set()
+    return _window_unread_indices(ctx.messages, cfg.get("sliding_window_turns", 6))
 
 
 async def _apply_sliding_window(

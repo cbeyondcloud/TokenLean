@@ -23,6 +23,14 @@ date changes.
 
 ## 2026-11-30
 
+### Prompt compression no longer works on history the session window is about to drop — Bug fix
+On a long conversation the compression step sent every long assistant message to its sidecar,
+one call each, and the history window that runs next then discarded most of them without anyone
+reading them. A 550-turn chat cost several hundred sidecar calls and minutes of latency per
+request. Compression now skips the turns the window will drop unread. The request sent to the
+model is the same as before; savings totals do not change, and the share credited to
+compression moves to the history window, which is what removed those tokens.
+
 ### Recorded agent sessions as a benchmark workload — Enhancement (OSS)
 The public A/B benchmark had no workload shaped like real agent traffic: long histories, large
 tool outputs, many tool definitions. `run_ab.py --workload trajectories` replays recorded

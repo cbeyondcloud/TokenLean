@@ -7,6 +7,8 @@ being imported across groups:
 
   * ``safe_window_split`` — tool-pairing-aware cut index.
   * ``summarise_turns``   — cheap-model summary of an old conversation span.
+  * ``window_unread_indices`` — the turns a sliding window will drop without the
+    summariser ever reading them, for stages that run before the window.
 
 Both were extracted verbatim from ``g10_memory`` (which now alias-imports them),
 so their behaviour — including the ``"[summary unavailable]"`` failure string,
@@ -19,6 +21,11 @@ from typing import Any, Dict, List
 from middleware import RequestContext
 
 logger = logging.getLogger(__name__)
+
+# How many of the old turns the sliding-window summariser is shown (the oldest ones).
+# ``summarise_turns`` defaults to it and ``window_unread_indices`` relies on it, so the
+# two cannot drift apart.
+WINDOW_SUMMARY_MAX_TURNS = 20
 
 
 def safe_window_split(turns: List[Dict], keep: int) -> int:
@@ -52,6 +59,31 @@ def safe_window_split(turns: List[Dict], keep: int) -> int:
     while 0 < start < len(turns) and turns[start].get("role") == "tool":
         start -= 1
     return start
+
+
+def window_unread_indices(messages: List[Dict], window: int,
+                          summary_reads: int = WINDOW_SUMMARY_MAX_TURNS) -> set:
+    """Indices into ``messages`` of the turns a sliding window of ``window`` exchanges
+    will DROP without the summariser reading them.
+
+    The window keeps the newest ``window * 2`` non-system messages and replaces everything
+    older with a summary written from the first ``summary_reads`` of those older turns.
+    The turns in between are read by nobody: not sent to the model and not shown to the
+    summariser. A stage that runs before the window and pays per message (a compression
+    sidecar call) can skip exactly these and change nothing about what is sent.
+
+    Uses the same cut as the window itself (``safe_window_split``), so it agrees with the
+    window whenever the turn list is unchanged in between. If a later stage does change
+    it, the worst outcome is that a surviving turn was left as the caller wrote it.
+    """
+    idx = [i for i, m in enumerate(messages) if m.get("role") != "system"]
+    keep = int(window) * 2
+    if keep <= 0 or len(idx) <= keep:
+        return set()
+    start = safe_window_split([messages[i] for i in idx], keep)
+    if start == 0:
+        return set()
+    return set(idx[max(0, int(summary_reads)):start])
 
 
 def _content_to_text(content: Any) -> str:
@@ -104,7 +136,7 @@ async def summarise_turns(
     turns: List[Dict],
     summary_model: str,
     ctx: RequestContext,
-    max_turns: int = 20,
+    max_turns: int = WINDOW_SUMMARY_MAX_TURNS,
     max_tokens: int = 150,
     max_input_tokens: int = 0,
 ) -> str:
