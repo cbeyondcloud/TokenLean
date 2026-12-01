@@ -24,8 +24,13 @@ from middleware import langfuse_tracing
 # private aliases are kept so existing call sites — and test patch targets like
 # ``middleware.g10_memory._summarise`` — keep working unchanged.
 from middleware.history_utils import (
+    DEFAULT_COMPACT_PCT,
+    DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS,
+    clamp_compact_pct as _clamp_compact_pct,
+    history_window_plan as _history_window_plan,
     safe_window_split as _safe_window_split,
     summarise_turns as _summarise,
+    window_unread_indices as _window_unread_indices,
 )
 from savings.calculator import count_messages_tokens
 from cache.redis_pool import get_redis as _get_redis
@@ -366,7 +371,7 @@ class G10Memory:
                     "is the session window, plus Mem0 when mem0_enabled is on.")
             self._health_warned = True
 
-        window: int = cfg.get("sliding_window_turns", 6)
+        window, compact_pct, read_budget = _window_settings(cfg)
         summary_model: str = cfg.get("summary_model", "")
         if not summary_model:
             logger.warning("[%s] G10 summary_model not set in config — sliding window only, no summarisation", ctx.request_id)
@@ -426,18 +431,19 @@ class G10Memory:
             except Exception as exc:
                 logger.debug("Mem0 store failed: %s", exc)
 
-        # 3. Session state and sliding window
+        # 3. Session state and history window
         if not session_id:
-            # No session — apply sliding window to message list as-is
-            await _apply_sliding_window(ctx, window, summary_model)
+            # No session — apply the history window to the message list as-is
+            await _apply_sliding_window(ctx, window, summary_model, compact_pct, read_budget)
             return ctx
 
         # Externalise state: load from Redis, merge, apply window
         try:
-            await _apply_session_state(ctx, session_id, window, summary_model)
+            await _apply_session_state(ctx, session_id, window, summary_model,
+                                       compact_pct, read_budget)
         except Exception as exc:
             logger.warning("G10 session state error: %s — falling back to window only", exc)
-            await _apply_sliding_window(ctx, window, summary_model)
+            await _apply_sliding_window(ctx, window, summary_model, compact_pct, read_budget)
 
         return ctx
     
@@ -500,30 +506,63 @@ class G10Memory:
             logger.warning("G10 Qdrant skills retrieval failed: %s", exc)
 
 
+def turns_window_will_drop_unread(ctx: RequestContext) -> set:
+    """Indices into ``ctx.messages`` of the turns this group's sliding window is about to
+    drop without anyone reading them. For stages that run BEFORE G10 and pay per message.
+
+    Empty whenever the plain sliding window will not be what runs: the group is off or
+    skipped for this request, or the request carries a session id (history is then merged
+    from stored state, so the list seen here is not the list the window will cut).
+    """
+    cfg = ctx.config.get("groups", {}).get("G10_memory", {})
+    if not cfg.get("enabled", False) or GROUP in (getattr(ctx, "skip_groups", None) or []):
+        return set()
+    if ctx.params.get("session_id") or ctx.params.get("x_session_id"):
+        return set()
+    window, compact_pct, read_budget = _window_settings(cfg)
+    return _window_unread_indices(ctx.messages, window, compact_pct, read_budget, ctx)
+
+
+def _window_settings(cfg: Dict) -> Tuple[int, int, int]:
+    """(protected newest exchanges, share of the history that may be summarised, how many
+    tokens of the summarised span the summariser is shown)."""
+    try:
+        read_budget = int(cfg.get("summary_max_input_tokens", DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS))
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("G10 summary_max_input_tokens is not a number; using the default %d",
+                       DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS)
+        read_budget = DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS
+    return (cfg.get("sliding_window_turns", 6),
+            _clamp_compact_pct(cfg.get("compact_pct", DEFAULT_COMPACT_PCT)),
+            read_budget)
+
+
 async def _apply_sliding_window(
-    ctx: RequestContext, window: int, summary_model: str
+    ctx: RequestContext, window: int, summary_model: str,
+    compact_pct: int = 100,
+    summary_input_tokens: int = DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS,
 ) -> None:
+    """Replace the oldest ``compact_pct`` percent of the conversation (by tokens) with one
+    summary message. System messages and the newest ``window`` exchanges are never
+    replaced, and a tool result always keeps the assistant turn that asked for it (an
+    unmatched tool_call_id is a provider 400). At 0 nothing happens."""
     messages = ctx.messages
+    _n, cut, unread = _history_window_plan(ctx, window, compact_pct, summary_input_tokens)
+    if cut == 0:
+        return  # nothing to replace: short history, a share of 0, or no clean boundary
     tokens_before = count_messages_tokens(messages, ctx.model)
 
-    # Separate system messages from conversation turns
     system_msgs = [m for m in messages if m.get("role") == "system"]
     turns = [m for m in messages if m.get("role") != "system"]
+    old_turns = turns[:cut]
+    recent_turns = turns[cut:]
 
-    if len(turns) <= window * 2:
-        return  # Nothing to trim
-
-    # Tool-pairing-aware cut: never orphan a role:"tool" result from the
-    # assistant/tool_calls turn that declared it (an unmatched tool_call_id
-    # 400s the provider). Snap the boundary back over a split tool exchange.
-    start = _safe_window_split(turns, window * 2)
-    if start == 0:
-        return  # No clean boundary — trimming here would orphan a tool pair
-
-    old_turns = turns[:start]
-    recent_turns = turns[start:]
-
-    summary = await _summarise(old_turns, summary_model, ctx)
+    # The summariser reads as much of the replaced span as fits its input budget, newest
+    # part kept; `unread` oldest turns fall outside it. (It used to read the 20 oldest
+    # turns whatever was replaced, so on a long history the summary described a few percent
+    # of what it stood for.)
+    read = old_turns[unread:]
+    summary = await _summarise(read, summary_model, ctx, max_turns=len(read))
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier turns]\n{summary}",
@@ -534,7 +573,8 @@ async def _apply_sliding_window(
 
     ctx.savings.add_step(
         GROUP,
-        f"Sliding window: {len(old_turns)} turns → summary ({window}-turn window)",
+        f"History window: {len(old_turns)} turns → summary "
+        f"({compact_pct}% of history, newest {window} exchanges kept)",
         tokens_before,
         tokens_after,
     )
@@ -545,6 +585,7 @@ async def _apply_sliding_window(
         output={"turns_after": len(recent_turns) + 1, "tokens_after": tokens_after},
         metadata={
             "window": window,
+            "compact_pct": compact_pct,
             "old_turns_summarised": len(old_turns),
             "summary_model": summary_model,
         },
@@ -558,7 +599,9 @@ async def _apply_sliding_window(
 
 
 async def _apply_session_state(
-    ctx: RequestContext, session_id: str, window: int, summary_model: str
+    ctx: RequestContext, session_id: str, window: int, summary_model: str,
+    compact_pct: int = 100,
+    summary_input_tokens: int = DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS,
 ) -> None:
     """Session memory for a client that relies on the proxy to remember, at no cost to one
     that resends its conversation. The session records how many turns the client sent
@@ -574,7 +617,7 @@ async def _apply_session_state(
     turns = [m for m in ctx.messages if m.get("role") != "system"]
 
     if session_data is not None and len(turns) > int(session_data.get("turn_count") or 0):
-        await _apply_sliding_window(ctx, window, summary_model)
+        await _apply_sliding_window(ctx, window, summary_model, compact_pct, summary_input_tokens)
         await redis.set(
             key,
             json.dumps({"summary": session_data.get("summary", ""), "turn_count": len(turns)}),
@@ -593,7 +636,7 @@ async def _apply_session_state(
             + turns
         )
 
-    await _apply_sliding_window(ctx, window, summary_model)
+    await _apply_sliding_window(ctx, window, summary_model, compact_pct, summary_input_tokens)
 
     history = context + turns
     summary = await _summarise(history, summary_model, ctx) if history else ""

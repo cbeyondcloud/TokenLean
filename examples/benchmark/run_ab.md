@@ -253,10 +253,103 @@ blend is derived arithmetic (see below).
   chose, so a ratio built from it would describe the instrument as much as the proxy. A provider
   that reports no cache counters is recorded as **unreported**, never as zero.
 
+- **trajectories** (recorded agent sessions) — see the next section. Its own ranked rows; **not**
+  part of `full` and **not** in the blend.
+
 The cold pass writes **nothing** to the cache (`x_no_cache` skips both lookup *and* store), so it
 leaves no residue — which is what lets the same design run against a live remote proxy (`verify.sh`).
 The direct arm is memoised (temperature 0 → pass-independent), so your provider is never billed twice
 for a shared original.
+
+### Recorded agent sessions (`--workload trajectories`)
+
+The workloads above send short single-turn prompts or run a live tool loop with small mocked tool
+results. Real agent traffic is long histories, large tool outputs, many tool definitions and a
+system prompt repeated on every step. This workload takes **recorded sessions from public
+datasets** and replays them step by step.
+
+```bash
+pip install pyarrow huggingface_hub tiktoken pyyaml
+python examples/benchmark/build_trajectory_dataset.py        # fetch at pinned revisions, build
+python examples/benchmark/run_ab.py --workload trajectories --passes 3 --judge --max-spend 15
+python examples/benchmark/render_results.py \
+    --trajectories examples/benchmark/temp/trajectory_run/trajectory_results.json \
+    --commit "$(git rev-parse --short HEAD)" --date "$(date +%F)"
+```
+
+**Data.** Coding agents (OpenHands on SWE-rebench, SWE-agent on SWE-smith), a customer-support
+tool agent with a policy prompt (tau-bench), an MCP tool agent with its servers' own tool
+definitions (Toucan), and long multi-session chat with a gold answer (LongMemEval). Sources,
+revisions and licences are in [`DATA_LICENSES.md`](DATA_LICENSES.md). The built file
+(`temp/trajectory_dataset.jsonl`, about 50 MB) is not checked
+in; `trajectory_manifest.json` is, with the sha256 that `build_trajectory_dataset.py --check`
+reproduces. Sessions are picked by a seeded order on public outcome labels (resolved, reward 1),
+never on anything measured here.
+
+Two sizes are set by what a provider will accept, not by choice. The wide MCP row exposes **128**
+tool definitions because OpenAI rejects a request with more. The long coding row takes sessions
+of **80K-95K** tokens because a gateway can refuse a request on its own size estimate: OpenRouter's
+estimate for code ran about 24% above the tokenizer count, so nothing longer can be sent on the
+direct arm of a 128K-window model.
+
+**Replay.** For each session a few assistant steps are chosen, evenly spaced, leaving out the
+final hand-off step. At each one both arms receive the identical recorded conversation up to that
+point and are asked for the next step. The direct arm's prompt tokens are therefore a constant of
+the dataset, and neither arm can wander off down a different path, which is what made the live
+tool loop's figure swing from run to run. The proxy cache is bypassed (`x_no_cache`): each step of
+a session is a new request.
+
+**Quality check, fixed before the published run.**
+
+- *Next step* (tool-using sessions): the proxy arm passes when its step is the same as the direct
+  arm's or the recorded one. All tool calls of the step are compared, in any order, and a
+  different number of calls is never passed by rule. Argument values are compared character for
+  character (indentation counts); text written beside a tool call is not compared. A rule decides what it can: a different tool, a different file or
+  record, or a tool call where a reply was expected fails; only identical steps pass. Everything
+  else (two differently worded replies, or the same tool on the same file or record with other
+  arguments that differ, such as other items or other text to write) goes to a model judge, which
+  sees only the references the rule could not decide and says whether it is the same step. A
+  request with no verdict, or with a step too long to show the judge whole, is **ungraded**.
+  An edit that replaces text the session never showed fails, unless the direct arm did the same.
+  Only requests where the direct arm returned a usable step are graded.
+- *Gold answer* (LongMemEval): a judge marks each arm's answer against the dataset's answer. The
+  proxy arm passes when its answer is correct, regresses when the direct arm was right and it was
+  not, and is ungraded when both were wrong. Both arms' accuracy is printed beside the row.
+- *Noise floor:* the direct arm answers a seeded quarter of the requests a second time, graded the
+  same way against its first answer. That rate is printed beside the proxy arm's.
+- `--judge` adds a 1-to-5 score on a seeded fifth of the steps, as a second signal only.
+
+Each row says how many requests were decided by rule, by the judge, or left ungraded. The judge
+is a model reading another model's output: treat a row decided mostly by judge accordingly.
+
+**What is reported.** The *quality-held saving*: a request counts its saving only when a check
+ran on it and passed; a failed or ungraded request contributes none, and a request where the proxy arm used more tokens counts in full.
+The raw saving is shown beside it. `--passes N` repeats the proxy arm; the median is reported with
+the lowest and highest pass and a 95% interval from resampling whole sessions.
+
+The renderer refuses to write results that are incomplete, hit the spend cap, or whose passes
+differ by more than 2 points (`--draft` writes them labelled as a draft). Two rows are listed
+without a rank: the repeated-question burst (an instrument for the cache lever) and the live tool
+loop (its check compares tool names only). On the existing workloads a saving is held only where
+the proxy's own answer holds every expected fact.
+
+**Limits, stated on every result.** Matching the next step does not show the task would still be
+solved end to end. With a few spaced checkpoints the direct arm re-reads less of its own previous
+prompt from the provider's cache than a live session would, so the cache-aware cost column still
+favours the proxy. Later passes can reuse a summary an earlier pass cached, so pass 1 is the cold
+figure.
+
+**Opt-in arms.** The harness measures whatever config the proxy is running and cannot change it.
+`pin_config.py --profile budget-compaction` writes the default pin with budget-driven history
+compaction on and the default history window off; run with `--config-arm budget-compaction` so
+its rows are labelled as not a default install. If the group an arm exists to measure records no
+step on the first requests, the run stops with exit 4. Thresholds are never changed by a profile.
+On the scenarios built here budget compaction does not reach its shipped trigger (85% of the
+usable window): the long chats are about 82% of a 128K window and no longer session can be sent on
+the direct arm. A published table says so instead of carrying a row for it.
+
+The run log (`temp/trajectory_run/calls.jsonl`) is appended as calls complete, so an interrupted run
+resumes without paying twice, and `--report-only` rebuilds the results from it.
 
 ### The illustrative blend (`--workload full`)
 
@@ -311,7 +404,20 @@ code — opt-in only).
 the judge; `--providers all` scales roughly linearly with configured-provider count.
 
 Exit codes: `0` clean · `1` config error (before any spend) · `2` a quality regression occurred ·
-`3` a spend cap tripped.
+`3` a spend cap tripped · `4` a lever the run asked for never fired · `5` incomplete (a call
+raised; not a result).
+
+**Every provider call is counted.** A request can pay for more than one call (a history summary,
+a routing judge, a repair re-ask). The proxy lists them in `_token_opt.provider_calls` whenever a
+request made more than one, and arm B's tokens and cost are the sum over all of them, each priced
+at its own model. Before 2026-11-30 only the call that served the answer was counted.
+
+**Two cost columns.** `cost_saving_pct` prices every input token at list price, as it always has.
+`cost_saving_cache_aware_pct` applies the provider's cached-input rate (`cached_input_per_1m` in
+`prices.json`) to the tokens each arm reported as read from the provider's cache. It is `null`
+(unreported) when either arm reported nothing or the model has no dated cached rate; it is never
+shown as zero. In an agent session the direct arm re-reads most of its prompt from cache, so the
+cache-aware saving is usually the smaller of the two.
 
 ---
 
@@ -335,7 +441,7 @@ All three are gitignored (the harness + built dataset ship; per-run outputs do n
 | Flag | Default | Meaning |
 |---|---|---|
 | `--providers` | `openai` | `openai` · `all` · comma list |
-| `--workload` | `standard` | `standard` · `cache` · `agentic` · `full` (all + blend) · `provider-cache` (cache read/write probe, no savings figure, outside the blend) |
+| `--workload` | `standard` | `standard` · `cache` · `agentic` · `full` (all + blend) · `provider-cache` (cache read/write probe, no savings figure, outside the blend) · `trajectories` (recorded agent sessions, own ranked rows, outside `full` and the blend) |
 | `--weights` | `""` | override blend weights for `full`, e.g. `cache=.4,agentic=.3,prose=.2,reasoning=.1` |
 | `--mode` | `both` | `cold` · `replay` · `both` (splits the `standard` workload) |
 | `--proxy-url` | `http://localhost:4000` (or `PROXY_URL`) | arm B endpoint |
@@ -350,6 +456,12 @@ All three are gitignored (the harness + built dataset ship; per-run outputs do n
 | `--require-direct` | off | hard-fail if a selected provider has no direct-arm key |
 | `--no-cache-flush` | off | don't attempt a local cache flush (always for remote) |
 | `--timeout` | `180` | per-request timeout (s) |
+| `--scenarios` | all built | `trajectories`: comma list of scenario profiles |
+| `--passes` | `1` | `trajectories`: proxy-arm passes (the median is reported) |
+| `--config-arm` | `defaults` | `trajectories`: a label for the proxy config being measured (`pin_config.py --profile` name) |
+| `--workers` | `4` | `trajectories`: sessions replayed in parallel |
+| `--run-dir` | `temp/trajectory_run/` | `trajectories`: resumable run log and results |
+| `--report-only` | off | `trajectories`: no calls; rebuild the results from the run log |
 
 ---
 

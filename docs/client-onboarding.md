@@ -258,6 +258,15 @@ Every response includes a `_token_opt` object:
 > `cost_saving_usd` counts a cache discount only where the proxy made it possible. Token counts
 > (`baseline_tokens` / `final_tokens_sent` / `*_abs_saving`) are exact.
 
+**Requests that paid for more than one provider call.** A history summary, a routing judge, a
+cascade probe or a repair re-ask is a billed call of its own. `final_tokens_sent` stays the prompt
+of the call that produced the answer, and three more fields appear, only on such requests:
+`provider_call_count`, `provider_call_prompt_tokens` (the sum over all calls), and
+`provider_calls`, a list with each call's `model`, `prompt_tokens`, `completion_tokens`,
+`cached_tokens`, `reasoning_tokens`, and `side: true` on a call that could not be the served
+answer. `cost_actual_usd` already includes every call. An ordinary one-call response carries none
+of the three.
+
 ## Consuming the headers in your FinOps pipeline
 
 Every served response also carries the same per-call savings as **machine-readable response

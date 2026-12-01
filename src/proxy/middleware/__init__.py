@@ -240,6 +240,12 @@ class RequestContext:
     # a token delta — an arm that is silently inert has looked like a working one here
     # before (Gate 8.6).
     cache_floor_action: str = "none"
+    # The history window's decision for this request, made once from the conversation as it
+    # stood before any stage rewrote it: (turn count, turns to replace, how many of those
+    # the summariser does not read). A stage that runs before the window (G01) asks for it
+    # to skip work on turns nobody will read, and the window then carries out the same
+    # decision, so the two cannot disagree. None until someone asks.
+    history_window_plan: Optional[tuple] = None
     # The complexity tier G06's classifier actually chose for THIS request
     # ("simple" | "medium" | "complex"), or None when no classifier ran — a caller
     # x_complexity override, a routing rule, a cascade plan, or G06 disabled entirely.

@@ -21,6 +21,50 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-11-30
+
+### You now choose how much conversation history is compacted — Enhancement (OSS + Enterprise)
+The history window replaced everything older than the last 12 messages with a summary of at most
+150 tokens, and on long chats where an answer depends on an early turn, the model lost it. A new
+setting, `G10_memory.compact_pct`, says how much of a conversation may be replaced: 0 to 100
+percent of its history, oldest first. **It ships at 0, so after upgrading, long conversations are
+sent whole**: better recall, more input tokens and higher cost on long chats, and a conversation
+past the model's window is refused by the provider. Set `compact_pct: 100` for the old behaviour,
+now with a summary written from the newest part of what is replaced, not its 20 oldest turns.
+- **OSS:** the setting, per-tenant override, `summary_max_input_tokens`, tool-call-safe cuts.
+- **[Enterprise]:** a slider in the portal's Optimisation Settings — <https://tokenlean.cbeyond.cloud/>
+
+### Prompt compression no longer works on history the session window is about to drop — Bug fix
+On a long conversation the compression step sent every long assistant message to its sidecar,
+one call each, and the history window that runs next then discarded most of them without anyone
+reading them. A 550-turn chat cost several hundred sidecar calls and minutes of latency per
+request. Compression now skips the turns the window will drop unread. On the shipped pipeline
+settings the request sent to the model is the same as before; savings totals do not change, and the share credited to
+compression moves to the history window, which is what removed those tokens.
+
+### Recorded agent sessions as a benchmark workload — Enhancement (OSS)
+The public A/B benchmark had no workload shaped like real agent traffic: long histories, large
+tool outputs, many tool definitions. `run_ab.py --workload trajectories` replays recorded
+sessions from public datasets (OpenHands and SWE-agent coding, tau-bench customer support, Toucan
+MCP tools, LongMemEval long chat) step by step on both arms. It reports a quality-held saving: a
+request whose next step or answer no longer matches counts no saving, and one that costs more
+counts in full. Rows are published separately and never enter the blend. See `run_ab.md`.
+
+### Benchmark counts every provider call on the proxy arm, and adds a cache-aware cost column — Bug fix
+The A/B benchmark counted only the call that served the answer, so a history summary or a routing
+judge the proxy paid for was missing from its side. The response now lists every call when a
+request made more than one (`_token_opt.provider_calls`), and the benchmark sums them. Cost also
+priced all input at list price, ignoring the provider's cached-input discount that the direct arm
+earns in an agent session; a second column, `cost_saving_cache_aware_pct`, now shows it. Both
+changes can only lower or leave flat the benchmark's figures. Single-call responses are unchanged.
+The held figure now counts a saving only where the proxy's own answer was checked and found right,
+and a response with no billed token count stops the run as incomplete instead of counting as zero.
+On recorded sessions the next step must match in every tool call; anything not identical is decided
+by a judge or counts nothing. The live tool loop, checked by tool names only, is no longer ranked.
+`_token_opt.provider_calls` also appears when the only recorded call is a side call.
+Tool-call arguments are compared character for character, so an edit with different indentation no
+longer passes automatically; it goes to the judge.
+
 ## 2026-11-29
 
 ### Tool pruning keeps camelCase tools the request asks for — Bug fix

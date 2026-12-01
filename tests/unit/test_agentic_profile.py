@@ -453,6 +453,8 @@ async def test_switching_a_group_back_on_is_detected(monkeypatch, group):
 
     def on(cfg):
         cfg["groups"][group]["enabled"] = True
+        if group == "G10_memory":       # ships replacing nothing; on alone changes no request
+            cfg["groups"][group]["compact_pct"] = 100
 
     # control: the same request under the unmodified profile is forwarded as sent
     assert await _changes_with(monkeypatch, lambda cfg: None, model, messages) == []

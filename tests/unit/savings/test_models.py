@@ -191,3 +191,18 @@ class TestSavingsRecordB1:
         assert meta["tokens_provider_billed"] is None
         # proxy savings still computable from x/y alone
         assert meta["proxy_savings_pct"] == 25.0
+
+
+def test_a_lone_side_call_is_disclosed():
+    """The served call was not recorded; a client adding its bill must still see the side call."""
+    from datetime import datetime
+    from savings.models import SavingsRecord
+
+    rec = SavingsRecord(request_id="r", user_id="u", timestamp=datetime(2026, 1, 1),
+                        model_requested="m", routed_model="m", baseline_tokens=10)
+    rec.provider_call_count = 1
+    rec.provider_calls = [{"model": "m", "prompt_tokens": 5, "completion_tokens": 1, "side": True}]
+    assert rec.to_langfuse_metadata()["provider_calls"][0]["side"]
+    rec.provider_calls = [{"model": "m", "prompt_tokens": 5, "completion_tokens": 1}]
+    assert "provider_calls" not in rec.to_langfuse_metadata()      # one ordinary call
+

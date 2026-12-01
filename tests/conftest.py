@@ -176,6 +176,9 @@ def _minimal_config() -> Dict[str, Any]:
             "G10_memory": {
                 "enabled": True,
                 "sliding_window_turns": 2,
+                # Tests that exercise the history window say so: the shipped default
+                # replaces nothing.
+                "compact_pct": 100,
                 "summary_model": "gpt-4o-mini",
             },
             "G11_output": {

@@ -229,6 +229,7 @@ class TestEveryProviderCallIsPriced:
         # Not disclosed when there was only ever one call — absence means "one", not
         # "unknown".
         assert "provider_call_count" not in ctx.savings.to_langfuse_metadata()
+        assert "provider_calls" not in ctx.savings.to_langfuse_metadata()
 
     async def test_escalating_cascade_costs_more_than_the_served_call(self, make_ctx):
         from middleware import record_provider_call
@@ -272,6 +273,11 @@ class TestEveryProviderCallIsPriced:
         meta = ctx.savings.to_langfuse_metadata()
         assert meta["provider_call_count"] == 2
         assert meta["provider_call_prompt_tokens"] == 400
+        # Each call is disclosed with its own model and completion tokens: the count and the
+        # prompt-token sum alone cannot be priced by a client reconciling its bill.
+        assert [(c["model"], c["prompt_tokens"], c["completion_tokens"], c.get("side", False))
+                for c in meta["provider_calls"]] == [("gpt-4o", 100, 50, False),
+                                                     ("gpt-4o-mini", 300, 20, True)]
 
     async def test_a_side_call_counts_when_the_served_call_was_not_recorded(self, make_ctx):
         """A side call is added even when no served provider call was recorded."""

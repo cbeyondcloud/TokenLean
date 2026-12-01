@@ -17,8 +17,9 @@
     "opencode": "https://opencode.ai/docs/zen/"
   },
   "_opencode_note": "opencode is an OpenAI-compatible model gateway (base https://opencode.ai/zen/v1); the A/B uses one of its FREE models (ling-3.0-flash-free), so its price is a genuine $0/$0 — the cost lever is $0-vs-$0 by construction and only the token lever is meaningful for opencode. Point the provider map at a paid opencode model (e.g. gpt-5.6-luna) + a real price row for a cost scorecard.",
+  "_cached_input_note": "cached_input_per_1m is the provider's published rate for prompt tokens it served from its own prompt cache. It feeds ONLY the separate cache-aware cost column (run_ab.py price_cache_aware); every list-price figure ignores it. A model without the field has its cache-aware cost reported as unreported, never as zero. gpt-4o-mini checked 2026-11-30 against OpenRouter's model list (input_cache_read $0.075 per 1M).",
   "models": {
-    "gpt-4o-mini":                 {"input_per_1m": 0.15,  "output_per_1m": 0.60,  "provider": "openai"},
+    "gpt-4o-mini":                 {"input_per_1m": 0.15,  "output_per_1m": 0.60,  "cached_input_per_1m": 0.075, "cached_input_as_of": "2026-11-30", "provider": "openai"},
     "gpt-4o":                      {"input_per_1m": 2.50,  "output_per_1m": 10.00, "provider": "openai"},
     "o4-mini":                     {"input_per_1m": 1.10,  "output_per_1m": 4.40,  "provider": "openai"},
     "claude-haiku-4-5":            {"input_per_1m": 1.00,  "output_per_1m": 5.00,  "provider": "anthropic"},
