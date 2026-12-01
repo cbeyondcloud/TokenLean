@@ -58,6 +58,12 @@ GOLD_ANSWER_PROFILES = ("traj_longmem",)
 REQUIRED_GROUPS = {"budget-compaction": "G26"}
 FIRE_CHECK_AFTER = 5       # requests of a profile before a required group must have fired
 
+# The most of a scenario's requests that may be left out because the direct provider
+# refused them as too large. Fixed before the published run. They are the longest requests,
+# which is where the history and compression levers do most, so a scenario missing more of
+# them than this is not the scenario it names: it is not publishable and passes no level.
+MAX_LEFT_OUT_SHARE = 0.05
+
 # The workloads a history-compaction level must hold on, each judged on its own.
 CALIBRATION_WORKLOADS = {"long chat": ("traj_longmem",),
                          "coding": ("traj_code_openhands", "traj_code_sweagent")}
@@ -438,7 +444,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
     # An arm whose own group never fired on a scenario measured that group's absence: its
     # requests are reported as a check, not as that arm's result.
     skip = {(n["config_arm"], n["profile"]) for n in not_fired}
-    out = {"scenarios": [], "techniques": [],
+    out = {"scenarios": [], "techniques": [], "left_out": [], "scenarios_without_results": [],
            "checks": {"lever_not_fired": list(not_fired),
                       "config_arm_comparisons": [
                           compare_config_arms(calls, DEFAULT_CONFIG_ARM, c)
@@ -452,6 +458,12 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
         too_large = {r["label"] for r in preqs if ("X", r["label"]) in calls}
         excluded_sessions = {r["session"] for r in preqs} - {
             r["session"] for r in preqs if r["label"] not in too_large}
+        if too_large:
+            total = len(preqs)
+            out["left_out"].append({
+                "profile": profile, "requests": len(too_large), "of": total,
+                "share": round(len(too_large) / total, 4),
+                "over_limit": len(too_large) / total > MAX_LEFT_OUT_SHARE})
         preqs = [r for r in preqs if r["label"] not in too_large]
         for r in preqs:
             a0, a1 = calls.get(("A", 0, r["label"])), calls.get(("A", 1, r["label"]))
@@ -617,6 +629,9 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                                      "proxy_mean": round(mb, 2), "warn": mb < ma - 0.5}
             out["scenarios"].append(scenario)
 
+    # A scenario that was loaded and has no row must be named, never silently absent.
+    have_rows = {s["profile"] for s in out["scenarios"]}
+    out["scenarios_without_results"] = sorted(p for p in by_profile if p not in have_rows)
     out["scenarios"].sort(key=lambda s: -s["held_saving_pct"]["median"])
     out["techniques"] = technique_table(out["scenarios"])
     return out
@@ -689,6 +704,13 @@ def calibration_verdict(report: dict, config: str, expected_sessions: dict = Non
             gaps.append("requests are missing")
         if any(s["noise_n_requests"] < s["passes"][0]["requests"] for s in rows):
             gaps.append("not every request has a second direct answer")
+        for s in rows:
+            left = s.get("excluded_too_large", 0)
+            if left and left / (left + s["passes"][0]["requests"]) > MAX_LEFT_OUT_SHARE:
+                gaps.append(f"{s['profile']}: more than {MAX_LEFT_OUT_SHARE:.0%} of requests "
+                            "left out as too large")
+        if rows and not sum(p["graded"] for p in first):
+            gaps.append("no request could be graded")
         unjudged = sum(s["passes"][0]["unjudged"] + s["noise_unjudged"] for s in rows)
         if unjudged:
             gaps.append(f"{unjudged} answers are waiting for a judge verdict")
@@ -934,7 +956,7 @@ def run(args, prices: dict, env: dict) -> int:
     noise_fraction = NOISE_FRACTION if args.noise_fraction is None else args.noise_fraction
     dataset = Path(args.dataset_file) if args.dataset_file else DATASET
     if not dataset.exists():
-        return ab._fail("temp/trajectory_dataset.jsonl missing — run build_trajectory_dataset.py first")
+        return ab._fail(f"{dataset} missing — run build_trajectory_dataset.py first")
     sessions = load_sessions(dataset)
     wanted = {p.strip() for p in args.scenarios.split(",") if p.strip()}
     available = {s["profile"] for s in sessions}
@@ -1005,6 +1027,7 @@ def run(args, prices: dict, env: dict) -> int:
                     # proxy at all, so there is nothing to compare. Left out of both
                     # arms, recorded, and counted in the results.
                     state.record({"arm": "X", "label": label, "profile": req["profile"],
+                                  "model": direct_model,
                                   "session": req["session"], "cost": 0.0,
                                   "reason": f"direct provider: {exc}"[:300]})
                     return
@@ -1093,6 +1116,9 @@ def run(args, prices: dict, env: dict) -> int:
                                      "harness_cost_cache_aware_usd":
                                          round(state.spent_cache_aware_this_run, 6)}) + chr(10))
 
+    # An error on a left-out request does not make the run incomplete, but it is not
+    # thrown away: a proxy-side failure there is still worth seeing.
+    on_left_out = [e for e in state.errors if state.have(("X", e["label"]))]
     state.errors = [e for e in state.errors if not state.have(("X", e["label"]))]
     nf_path = run_dir / NOT_FIRED_LOG
     not_fired = ([json.loads(ln) for ln in nf_path.read_text(encoding="utf-8").split(chr(10))
@@ -1123,6 +1149,7 @@ def run(args, prices: dict, env: dict) -> int:
         "spend_usd": round(state.spent, 6),
         "stopped_at_cap": state.capped,
         "errored": state.errors, "abort": state.abort,
+        "errors_on_left_out_requests": on_left_out,
         "reconciliation": reconciliation(run_dir),
         "limits": list(LIMITS),
     }
@@ -1146,6 +1173,12 @@ def run(args, prices: dict, env: dict) -> int:
             print(f"  calibration {v['config_arm']}: {'PASS' if v['passed'] else 'FAIL'}")
     (run_dir / RESULTS).write_text(json.dumps(report, indent=2), encoding="utf-8")
     render(report)
+    for x in report["left_out"]:
+        print(f"  LEFT OUT as too large for the direct provider: {x['profile']} "
+              f"{x['requests']} of {x['of']} requests"
+              + ("  [OVER THE LIMIT: not publishable]" if x["over_limit"] else ""))
+    for name in report["scenarios_without_results"]:
+        print(f"  NO RESULTS for scenario {name}: it is not in the table")
     print(f"  Full detail -> {run_dir / RESULTS}")
     if state.abort:
         print(f"\n  LEVER NOT FIRED: {state.abort}.\n  This arm's figures are not that "
@@ -1158,6 +1191,8 @@ def run(args, prices: dict, env: dict) -> int:
     if state.capped:
         print("\n  SPEND CAP reached; the run log is kept and a re-run resumes it.")
         return 3
+    if report["scenarios_without_results"] or any(x["over_limit"] for x in report["left_out"]):
+        return ab.EXIT_INCOMPLETE
     if any(not s["complete"] for s in report["scenarios"]):
         return ab.EXIT_INCOMPLETE
     return 0

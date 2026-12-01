@@ -30,7 +30,8 @@ answer every request twice, and judge a `compact_pct` level against that noise f
 A first run found 25% compaction harmed coding sessions' next steps (paired against the model's
 own second answer), so the default stays 0. The strict rule also failed at 0, where the
 differences could not be told apart from chance.
-See `examples/benchmark/run_ab.md`.
+A request too big to send to the provider directly is left out of both arms and named in the
+results; more than 5% left out blocks publishing. See `examples/benchmark/run_ab.md`.
 
 ## 2026-11-30
 

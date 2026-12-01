@@ -1008,6 +1008,7 @@ def test_a_request_too_large_for_the_direct_provider_is_left_out_of_both_arms(ha
         return real(model, messages, mt, **kw)
 
     monkeypatch.setattr(run_ab, "call_direct", direct)
+    monkeypatch.setattr(tw, "MAX_LEFT_OUT_SHARE", 0.6)
     assert tw.run(_args(tmp / "run", passes=2, workers=1), PRICES, ENV) == 0
     report = _results(tmp)
     s = report["scenarios"][0]
@@ -1017,6 +1018,50 @@ def test_a_request_too_large_for_the_direct_provider_is_left_out_of_both_arms(ha
     assert tw.run(_args(tmp / "run", passes=2, workers=1), PRICES, ENV) == 0
     assert counts == before                                  # remembered, not retried
     assert "larger than the model's window" in render_results.render(report, None, "c", "d")
+
+
+def _refuse(match):
+    def direct(model, messages, mt, **kw):
+        if match(messages):
+            raise RuntimeError("context_length_exceeded")
+        return {"content": "", "prompt_tokens": 1000, "completion_tokens": 1, "tool_calls": _tc("W1"),
+                "finish_reason": "tool_calls", "cache_read_tokens": None, "cache_write_tokens": None}
+    return direct
+
+
+def test_a_scenario_wholly_left_out_cannot_vanish_from_the_results(harness, monkeypatch):
+    tmp, _, _ = harness
+    monkeypatch.setattr(run_ab, "call_direct", _refuse(lambda m: True))
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == run_ab.EXIT_INCOMPLETE
+    report = _results(tmp)
+    assert report["scenarios_without_results"] == ["traj_support"]
+    assert report["left_out"][0]["requests"] == report["left_out"][0]["of"] == 12
+    why = render_results.unpublishable(report, None)
+    assert any("missing from the table" in w for w in why) and any("over the limit" in w for w in why)
+
+
+def test_too_many_requests_left_out_is_not_publishable(harness, monkeypatch):
+    tmp, _, _ = harness
+    monkeypatch.setattr(run_ab, "call_direct",
+                        _refuse(lambda m: any("and W2?" in (x.get("content") or "") for x in m)))
+    assert tw.run(_args(tmp / "run", passes=1, workers=1), PRICES, ENV) == run_ab.EXIT_INCOMPLETE
+    assert any("over the limit" in w for w in render_results.unpublishable(_results(tmp), None))
+
+
+def test_a_left_out_request_is_named_on_its_table_row():
+    traj = _traj_report()
+    traj["left_out"] = [{"profile": "traj_longmem", "requests": 1, "of": 40, "share": 0.025,
+                         "over_limit": False}]
+    assert render_results.unpublishable(traj, None) == []
+    md = render_results.render(traj, None, "c", "d")
+    assert "1 of 40 requests left out: too large to send directly" in md
+
+
+@pytest.mark.parametrize("over, why", [({"graded": 0}, "no request could be graded"),
+                                       ({"excluded_too_large": 28, "requests": 2}, "left out")])
+def test_a_level_cannot_pass_on_nothing_graded_or_mostly_left_out(over, why):
+    v = _calib(**over)
+    assert not v["passed"] and any(why in g for w in v["workloads"].values() for g in w["gaps"])
 
 
 def test_any_other_direct_error_still_makes_the_run_incomplete(harness, monkeypatch):

@@ -343,7 +343,7 @@ figure.
 `pin_config.py --profile budget-compaction` writes the default pin with budget-driven history
 compaction on and the default history window off; run with `--config-arm budget-compaction` so
 its rows are labelled as not a default install. If the group an arm exists to measure records no
-step on the first requests, the run stops with exit 4. Thresholds are never changed by a profile.
+step on the first requests, the run stops with exit 4. A profile changes only what its entry in `pin_config.py` lists.
 On the scenarios built here budget compaction does not reach its shipped trigger (85% of the
 usable window): the long chats are about 82% of a 128K window and no longer session can be sent on
 the direct arm. A published table says so instead of carrying a row for it.
@@ -373,7 +373,9 @@ rule: on long chat and on coding, each on its own, the proxy must fail no more o
 direct arm does against itself. The rule passes nothing on partial evidence: a missing session or
 request, a missing second answer, an unanswered judge verdict, or a proxy that does not show the
 setting its label names, all fail it. A request the direct provider refuses as larger than the
-model's window is left out of both arms and counted. `--profile no-compression` is the control
+model's window is left out of both arms and counted. This holds for every recorded-session run:
+the affected table row says how many were left out, and a scenario missing more than 5% of its
+requests (or all of them) is not publishable. `--profile no-compression` is the control
 arm with prompt compression off.
 
 **Read the rule's limit before using it.** It allows no margin for chance, so two arms that do not
@@ -383,7 +385,8 @@ test). A rule failure counts as harm only when that comparison says the differen
 
 **What the 2026-12-01 run showed** (gpt-4o-mini; 80 coding requests all graded, and 29 long-chat
 requests of which 15 or 16 could be graded; a configuration check, not a published benchmark
-result; run before this commit, on the code of the previous one with this tooling uncommitted).
+result; run before this tooling was committed, with the 25% arm about 2.5 hours before the two
+arms at 0).
 Every arm failed the rule, including the shipped default and the compression-off arm. At 25%
 compaction, coding harm was clear in the paired comparison (21 requests only the proxy failed
 against 5 only the direct arm failed, p = 0.0025), so the default stays at 0. At 0, with
