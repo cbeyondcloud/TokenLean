@@ -110,6 +110,44 @@ SCENARIOS = {
     "traj_mcp_all_tools": ("toucan", 60, "MCP tool agent, a 128-tool catalogue exposed"),
     "traj_longmem": ("longmemeval", 40, "Long-conversation memory question"),
 }
+# Samples for choosing the shipped history-compaction share (G10 compact_pct). They are the
+# sessions that come NEXT in each source's seeded order after the published ones, so they
+# cannot overlap what is published: `calibration` picks the level, `heldout` confirms it.
+CALIBRATION_SIZES = {"traj_longmem": 30, "traj_code_openhands": 10, "traj_code_sweagent": 10}
+SETS = ("published", "calibration", "heldout")
+
+
+def pick_set(sessions_in_seeded_order: list, profile: str, which: str) -> list:
+    """The slice of one scenario's seeded order that belongs to ``which``."""
+    published = SCENARIOS[profile][1]
+    size = CALIBRATION_SIZES[profile]
+    start = {"published": 0, "calibration": published, "heldout": published + size}[which]
+    stop = start + (published if which == "published" else size)
+    return sessions_in_seeded_order[start:stop]
+
+
+def build_set(cache: Path, which: str) -> list:
+    """The calibration or held-out sessions, with the published ones checked to be first."""
+    want = {p: SCENARIOS[p][1] + 2 * n for p, n in CALIBRATION_SIZES.items()}
+    openhands, _long = build_openhands(cache, want["traj_code_openhands"], 0)
+    ordered = {"traj_code_openhands": openhands,
+               "traj_code_sweagent": build_swesmith(cache, want["traj_code_sweagent"]),
+               "traj_longmem": build_longmem(cache, want["traj_longmem"])}
+    published = json.loads(MANIFEST.read_text(encoding="utf-8"))["scenarios"]
+    out = []
+    for profile, sessions in ordered.items():
+        if len(sessions) < want[profile]:
+            raise RuntimeError(f"{profile}: only {len(sessions)} sessions, need {want[profile]}")
+        first = {s["session_id"] for s in pick_set(sessions, profile, "published")}
+        if first != {s["session_id"] for s in published[profile]["selected"]}:
+            raise RuntimeError(f"{profile}: the seeded order no longer starts with the published "
+                               "sessions, so the other sets cannot be shown to be disjoint")
+        out += pick_set(sessions, profile, which)
+    order = list(SCENARIOS)
+    out.sort(key=lambda s: (order.index(s["profile"]), s["session_id"]))
+    return out
+
+
 # The most tool definitions one request may carry on the model this is run with (OpenAI
 # rejects more than 128), so it is the largest catalogue a direct call can send at all.
 MCP_CATALOGUE_SIZE = 128
@@ -659,7 +697,25 @@ def main() -> int:
     ap.add_argument("--cache-dir", default=str(DEFAULT_CACHE))
     ap.add_argument("--check", action="store_true",
                     help="rebuild and compare with the checked-in manifest; write nothing")
+    ap.add_argument("--set", default="published", choices=SETS, dest="which",
+                    help="'calibration' or 'heldout' write the samples used to choose the "
+                         "history-compaction default, to temp/trajectory_<set>.jsonl")
     args = ap.parse_args()
+    if args.which != "published":
+        cache = Path(args.cache_dir)
+        cache.mkdir(parents=True, exist_ok=True)
+        sessions = build_set(cache, args.which)
+        blob = serialise(sessions)
+        dest = OUT.parent / f"trajectory_{args.which}.jsonl"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(blob)
+        per = {}
+        for s in sessions:
+            per[s["profile"]] = per.get(s["profile"], 0) + 1
+        print(f"wrote temp/{dest.name}: {per}, requests "
+              f"{sum(len(s['checkpoints']) for s in sessions)}, sha256 "
+              f"{hashlib.sha256(blob).hexdigest()}")
+        return 0
     wanted = {s.strip() for s in args.scenarios.split(",") if s.strip()} or set(SCENARIOS)
     unknown = wanted - set(SCENARIOS)
     if unknown:

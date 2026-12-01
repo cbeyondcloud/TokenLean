@@ -1211,6 +1211,11 @@ def main() -> int:
                          "part of `full` or the blend")
     ap.add_argument("--scenarios", default="",
                     help="trajectories: comma list of scenario profiles to run (default: all built)")
+    ap.add_argument("--dataset-file", default="",
+                    help="trajectories: a different built set, e.g. temp/trajectory_calibration.jsonl")
+    ap.add_argument("--noise-fraction", type=float, default=None,
+                    help="trajectories: share of requests the direct arm answers twice "
+                         "(default 0.25; 1.0 prints the history-compaction pass rule)")
     ap.add_argument("--passes", type=int, default=1,
                     help="trajectories: proxy-arm passes over the whole set (median is reported)")
     ap.add_argument("--config-arm", default="defaults",

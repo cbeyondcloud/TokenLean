@@ -58,6 +58,10 @@ GOLD_ANSWER_PROFILES = ("traj_longmem",)
 REQUIRED_GROUPS = {"budget-compaction": "G26"}
 FIRE_CHECK_AFTER = 5       # requests of a profile before a required group must have fired
 
+# The workloads a history-compaction level must hold on, each judged on its own.
+CALIBRATION_WORKLOADS = {"long chat": ("traj_longmem",),
+                         "coding": ("traj_code_openhands", "traj_code_sweagent")}
+
 # Config arms that are not what a default install runs.
 DEFAULT_CONFIG_ARM = "defaults"
 # Arms run on a handful of requests only to CHECK a prediction against the default arm
@@ -557,6 +561,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                 "graded_by": first["graded_by"],
                 "served_models": sorted(routed),
                 "noise_floor_pct": _pct(noise_fail, noise_n), "noise_n": noise_n,
+                "noise_failures": noise_fail,
                 "cost_saving_held_pct": round(statistics.median(
                     r["cost_saving_held_pct"] or 0.0 for r in done), 2),
                 # Pass 1 only: later passes re-read prompts the provider cached during pass 1.
@@ -589,6 +594,31 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
 
     out["scenarios"].sort(key=lambda s: -s["held_saving_pct"]["median"])
     out["techniques"] = technique_table(out["scenarios"])
+    return out
+
+
+def calibration_verdict(report: dict, config: str) -> dict:
+    """The pass rule for one history-compaction level, fixed before the calibration ran.
+
+    On EACH workload, the proxy arm's failures (first pass) must not exceed the direct
+    arm's failures against itself: a second direct answer graded by the same check over the
+    same requests. A level also fails if any request is missing, or if any request lacks
+    its second direct answer, so "no more failures" is never read off a partial set."""
+    out = {"config_arm": config, "workloads": {}, "passed": True}
+    for name, profiles in CALIBRATION_WORKLOADS.items():
+        rows = [s for s in report["scenarios"]
+                if s["config_arm"] == config and s["profile"] in profiles]
+        proxy = sum(s["passes"][0]["regressed"] for s in rows)
+        noise = sum(s["noise_failures"] for s in rows)
+        requests = sum(s["passes"][0]["requests"] for s in rows)
+        full = (len(rows) == len(profiles) and all(s["complete"] for s in rows)
+                and all(s["noise_n"] >= s["passes"][0]["graded"] for s in rows) and requests > 0)
+        passed = full and proxy <= noise
+        out["workloads"][name] = {
+            "requests": requests, "graded": sum(s["passes"][0]["graded"] for s in rows),
+            "proxy_failures": proxy, "direct_failures_against_itself": noise,
+            "complete": full, "passed": passed}
+        out["passed"] = out["passed"] and passed
     return out
 
 
@@ -805,9 +835,11 @@ def run(args, prices: dict, env: dict) -> int:
         return ab._fail("httpx is required — pip install httpx")
     run_dir = Path(args.run_dir) if args.run_dir else DEFAULT_RUN_DIR
     run_dir.mkdir(parents=True, exist_ok=True)
-    if not DATASET.exists():
+    noise_fraction = NOISE_FRACTION if args.noise_fraction is None else args.noise_fraction
+    dataset = Path(args.dataset_file) if args.dataset_file else DATASET
+    if not dataset.exists():
         return ab._fail("temp/trajectory_dataset.jsonl missing — run build_trajectory_dataset.py first")
-    sessions = load_sessions()
+    sessions = load_sessions(dataset)
     wanted = {p.strip() for p in args.scenarios.split(",") if p.strip()}
     available = {s["profile"] for s in sessions}
     if wanted - available:
@@ -912,7 +944,7 @@ def run(args, prices: dict, env: dict) -> int:
                 if pass_no == 1:
                     if proxy_first:
                         direct_arm(req, 0)
-                    if in_sample(label, NOISE_FRACTION, "noise"):
+                    if in_sample(label, noise_fraction, "noise"):
                         direct_arm(req, 1)
                 if b is None:
                     continue
@@ -972,7 +1004,8 @@ def run(args, prices: dict, env: dict) -> int:
                               "sessions": v.get("sessions"), "requests": v.get("requests")}
                           for p, v in (manifest.get("scenarios") or {}).items()},
         "checkpoint_rule": manifest.get("checkpoint_rule"),
-        "seed": SEED, "noise_fraction": NOISE_FRACTION, "judge_fraction": JUDGE_FRACTION,
+        "seed": SEED, "noise_fraction": noise_fraction, "judge_fraction": JUDGE_FRACTION,
+        "dataset_file": dataset.name,
         "direct_route": (env.get("AB_DIRECT_MODEL_PREFIX") or "").strip().strip("/") or None,
         # The model the direct arm actually called, as the run log records it.
         "model": ", ".join(sorted({c["model"] for k, c in state.calls.items()
@@ -985,6 +1018,16 @@ def run(args, prices: dict, env: dict) -> int:
         "reconciliation": reconciliation(run_dir),
         "limits": list(LIMITS),
     }
+    if args.noise_fraction == 1.0:
+        report["calibration"] = [calibration_verdict(report, c) for c in
+                                 sorted({s["config_arm"] for s in report["scenarios"]})]
+        for v in report["calibration"]:
+            for name, w in v["workloads"].items():
+                print(f"  calibration {v['config_arm']} / {name}: proxy failures "
+                      f"{w['proxy_failures']} vs direct-against-itself "
+                      f"{w['direct_failures_against_itself']} over {w['graded']} graded -> "
+                      f"{'PASS' if w['passed'] else 'FAIL'}")
+            print(f"  calibration {v['config_arm']}: {'PASS' if v['passed'] else 'FAIL'}")
     (run_dir / RESULTS).write_text(json.dumps(report, indent=2), encoding="utf-8")
     render(report)
     print(f"  Full detail -> {run_dir / RESULTS}")

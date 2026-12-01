@@ -351,6 +351,33 @@ the direct arm. A published table says so instead of carrying a row for it.
 The run log (`temp/trajectory_run/calls.jsonl`) is appended as calls complete, so an interrupted run
 resumes without paying twice, and `--report-only` rebuilds the results from it.
 
+### Choosing a history-compaction share (calibration)
+
+`G10_memory.compact_pct` ships at 0. This is how a level is tested before anyone raises it.
+
+```bash
+python examples/benchmark/build_trajectory_dataset.py --set calibration     # and --set heldout
+python examples/benchmark/pin_config.py --profile history-25                # then restart the proxy
+python examples/benchmark/run_ab.py --workload trajectories --passes 1 --noise-fraction 1.0     --dataset-file examples/benchmark/temp/trajectory_calibration.jsonl --config-arm history-25
+```
+
+The two sample sets are the sessions that come next in each source's seeded order after the
+published ones (30 long-chat questions and 20 coding sessions each), so they cannot overlap them.
+With `--noise-fraction 1.0` the direct arm answers every request twice and the run prints a pass
+rule: on long chat and on coding, each on its own, the proxy must fail no more often than the
+direct arm does against itself, with no request missing. `--profile no-compression` is the
+control arm with prompt compression off.
+
+**Read the rule's limit before using it.** It allows no margin for chance, so two arms that do not
+really differ will often "fail" it. A failure is evidence of harm only when a paired,
+request-by-request comparison with the noise floor says the difference is not chance.
+
+**What the 2026-12-01 run showed** (gpt-4o-mini, 80 coding and 29 long-chat requests; a
+configuration check, not a published benchmark result): 25% compaction failed, and on coding the
+harm was clear in the paired comparison, so the default stays at 0. At 0, with compression on or
+off, coding differences could not be told apart from chance; that does not certify 0 as free of
+quality effects at this sample size.
+
 ### The illustrative blend (`--workload full`)
 
 `full` also prints a **disclosed weighted average** of the reproducible parts —

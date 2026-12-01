@@ -51,9 +51,16 @@ OBSERVABILITY_CARRY_OVER = ("langfuse_enabled", "capture_trace_content")
 #   defaults-plus-budget   the default install with budget compaction also switched on, to
 #                          check the prediction that this changes nothing while the sliding
 #                          window is on.
+#   no-compression         the default install with prompt compression switched off: the control
+#                          that says whether compression is what changes an agent's next step.
+#   history-<N>            the default install with the history-compaction share set to N%
+#                          (G10 compact_pct), for choosing and for publishing that setting.
+# A value is True/False for a group's `enabled`, or a dict of settings for that group.
 PROFILES = {
     "budget-compaction": {"G26_context_budget": True, "G10_memory": False},
     "defaults-plus-budget": {"G26_context_budget": True},
+    "no-compression": {"G1_compression": False},
+    **{f"history-{n}": {"G10_memory": {"compact_pct": n}} for n in (25, 50, 75, 100)},
 }
 
 
@@ -145,9 +152,11 @@ def build(template: dict, operator: dict | None, providers: str = "openai",
             carried.append(f"{key}={op_g18[key]!r}")
     if carried:
         notes.append("observability kept from your config: " + ", ".join(carried))
-    for group, on in PROFILES.get(profile, {}).items():
-        _block(group)['enabled'] = on
-        notes.append(f"profile {profile}: {group}.enabled = {on} (NOT the shipped default)")
+    for group, change in PROFILES.get(profile, {}).items():
+        values = change if isinstance(change, dict) else {"enabled": change}
+        _block(group).update(values)
+        for key, value in values.items():
+            notes.append(f"profile {profile}: {group}.{key} = {value} (NOT the shipped default)")
     if created:
         notes.append("note: created missing group blocks: " + ", ".join(created))
     return c, notes

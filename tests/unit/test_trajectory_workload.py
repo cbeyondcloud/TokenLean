@@ -620,7 +620,8 @@ def _session(sid, profile="traj_support"):
 def _args(run_dir, **over):
     base = dict(run_dir=str(run_dir), scenarios="", limit=0, max_spend=10.0, config_arm="defaults",
                 report_only=False, api_key="tok", providers="openai", proxy_url="http://x",
-                tenant="", timeout=5.0, passes=2, workers=2, judge=False)
+                tenant="", timeout=5.0, passes=2, workers=2, judge=False,
+                dataset_file="", noise_fraction=None)
     base.update(over)
     return argparse.Namespace(**base)
 
@@ -888,6 +889,49 @@ def test_profile_flips_enabled_flags_and_nothing_else():
     assert opt == base
     assert any("NOT the shipped default" in n for n in notes)
     assert set(tw.REQUIRED_GROUPS) <= set(pin_config.PROFILES)
+
+
+def test_a_history_profile_changes_only_the_compaction_share():
+    base, _ = pin_config.build(_template(), None, "openai")
+    opt, notes = pin_config.build(_template(), None, "openai", "history-25")
+    assert opt["groups"]["G10_memory"].pop("compact_pct") == 25
+    assert opt == base and any("compact_pct = 25 (NOT the shipped default)" in n for n in notes)
+
+
+def test_calibration_sets_never_overlap_the_published_sessions():
+    for profile, size in builder.CALIBRATION_SIZES.items():
+        order = [f"s{i}" for i in range(builder.SCENARIOS[profile][1] + 2 * size)]
+        parts = {w: builder.pick_set(order, profile, w) for w in builder.SETS}
+        assert [len(parts[w]) for w in builder.SETS] == [builder.SCENARIOS[profile][1], size, size]
+        assert len(set().union(*map(set, parts.values()))) == len(order)
+    assert builder.CALIBRATION_SIZES["traj_longmem"] == 30
+    assert builder.CALIBRATION_SIZES["traj_code_openhands"] + \
+        builder.CALIBRATION_SIZES["traj_code_sweagent"] == 20
+
+
+def _calib(proxy, noise, noise_n=40, complete=True, drop=None):
+    rows = [{"profile": p, "config_arm": "history-25", "complete": complete,
+             "noise_failures": noise, "noise_n": noise_n,
+             "passes": [{"regressed": proxy, "graded": 40, "requests": 40}]}
+            for p in ("traj_longmem", "traj_code_openhands", "traj_code_sweagent") if p != drop]
+    return tw.calibration_verdict({"scenarios": rows}, "history-25")
+
+
+def test_a_level_passes_only_if_the_proxy_fails_no_more_than_the_direct_arm_against_itself():
+    assert _calib(proxy=3, noise=3)["passed"]
+    assert not _calib(proxy=4, noise=3)["passed"]
+    assert not _calib(proxy=0, noise=5, complete=False)["passed"]      # a partial set proves nothing
+    assert not _calib(proxy=0, noise=5, noise_n=10)["passed"]          # not every item repeated
+    assert not _calib(proxy=0, noise=5, drop="traj_longmem")["passed"]
+    assert not _calib(proxy=0, noise=5, drop="traj_code_sweagent")["passed"]
+
+
+def test_every_request_gets_a_second_direct_answer_when_asked(harness):
+    tmp, counts, _ = harness
+    assert tw.run(_args(tmp / "run", passes=1, noise_fraction=1.0), PRICES, ENV) == 0
+    assert counts == {"a": 24, "b": 12}
+    report = _results(tmp)
+    assert report["scenarios"][0]["noise_n"] == 12 and "calibration" in report
 
 
 def test_unknown_profile_is_an_error():
