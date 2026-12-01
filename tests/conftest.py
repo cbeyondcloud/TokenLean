@@ -79,6 +79,21 @@ class _NoSecretManager:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_compression_cache(monkeypatch):
+    """G01 remembers sidecar results in Redis. A test must neither read what an earlier
+    test (or a developer's local Redis) stored nor write to it, so every lookup misses
+    here; the cache's own tests install a fake Redis over this."""
+    try:
+        from middleware import compression_cache
+    except ImportError:
+        return
+    from unittest.mock import AsyncMock
+    miss = AsyncMock()
+    miss.get = AsyncMock(return_value=None)
+    monkeypatch.setattr(compression_cache, "_redis", lambda: miss)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_secret_manager(monkeypatch):
     try:
         from google.cloud import secretmanager

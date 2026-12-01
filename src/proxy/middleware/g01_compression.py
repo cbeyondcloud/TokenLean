@@ -18,6 +18,7 @@ import httpx
 
 from middleware import RequestContext
 from middleware import cache_floor
+from middleware import compression_cache
 from middleware import langfuse_tracing
 from middleware.prose_compress import compress_text as _prose_compress_text
 from middleware.prose_compress import protected_segments as _protected_segments
@@ -370,16 +371,33 @@ class G01Compression:
             logger.debug("[%s] G01 could not ask the history window: %s", ctx.request_id, exc)
             dropped_unread = set()
 
+        # What the sidecar made of a text is remembered, so a chat that resends its history
+        # compresses only what is new.
+        result_cache = compression_cache.RequestCache(ctx, cfg)
+        # Optional bound for a long history seen for the first time: compress only the
+        # OLDEST N eligible messages (0 = all of them). Chosen by position in the history
+        # as the caller sends it, counting turns the history window drops, so every turn
+        # picks the same messages and, with unchanged settings, the limit never changes
+        # history already sent. A
+        # limit on time or on new calls would compress an older message on a later turn,
+        # rewriting the prefix the provider had cached.
+        limit = _max_compressed_messages(cfg)
+        eligible_seen = 0
+
         # Index of every message this pass actually rewrote, so the cacheable-prefix guard
         # below can accept or reject candidates INDIVIDUALLY instead of all-or-nothing.
         changed_indices: List[int] = []
         for _i, msg in enumerate(ctx.messages):
             role = msg.get("role", "")
-            if role in compressible_roles and _i not in dropped_unread:
+            if role in compressible_roles:
                 content = msg.get("content", "")
                 min_chars = cfg.get("min_chars_to_compress", 100)
                 reduction_threshold = cfg.get("reduction_threshold", 0.95)
                 if isinstance(content, str) and len(content) > min_chars:
+                    eligible_seen += 1
+                    if _i in dropped_unread or (limit and eligible_seen > limit):
+                        compressed_messages.append(msg)
+                        continue
                     compressed = content
                     reduction_info = []
                     # The model-based steps drop or rewrite tokens with no notion of code, so
@@ -396,9 +414,16 @@ class G01Compression:
 
                     # Step 2: LLMLingua-2 compression
                     llm_compressed = (
-                        await _call_llmlingua(sidecar_url, compressed, ratio, force_reserve_digit)
+                        await result_cache.compress(
+                            _call_llmlingua, sidecar_url, compressed, ratio,
+                            force_reserve_digit, content, _is_faithful_compression, role)
                         if model_steps else None)
-                    if llm_compressed and len(llm_compressed) < len(compressed):
+                    if llm_compressed is compression_cache.REFUSED:
+                        # Remembered as refused: send the message as written, and skip the
+                        # fallback exactly as when the refusal happens below.
+                        compressed = content
+                        reduction_info.append("LLML2")
+                    elif llm_compressed and len(llm_compressed) < len(compressed):
                         compressed = llm_compressed
                         reduction_info.append("LLML2")
 
@@ -475,9 +500,10 @@ class G01Compression:
                         original = ctx.messages[i].get("content", "")
                         if not isinstance(original, str):
                             continue
-                        milder = await _call_llmlingua(
-                            sidecar_url, original, rate, force_reserve_digit)
-                        if (milder and len(milder) < len(original)
+                        milder = await result_cache.compress(
+                            _call_llmlingua, sidecar_url, original, rate, force_reserve_digit,
+                            original, _is_faithful_compression, ctx.messages[i].get("role", ""))
+                        if (isinstance(milder, str) and len(milder) < len(original)
                                 and _is_faithful_compression(original, milder)):
                             floored[i] = {**ctx.messages[i], "content": milder}
                             any_floored = True
@@ -564,10 +590,24 @@ class G01Compression:
                 tokens_before,
                 tokens_after,
             )
+        result_cache.emit()
         return ctx
 
 
-async def _call_llmlingua(url: str, text: str, ratio: float, force_reserve_digit: bool = True) -> str:
+def _max_compressed_messages(cfg: Dict) -> int:
+    """``max_compressed_messages`` as a count of 0 or more. Anything unreadable is 0 (no
+    limit), the behaviour without the setting."""
+    try:
+        return max(0, int(cfg.get("max_compressed_messages", 0)))
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+async def _call_llmlingua(url: str, text: str, ratio: float,
+                          force_reserve_digit: bool = True) -> Optional[str]:
+    """The sidecar's compression of ``text``, or ``None`` when the call failed. A failure
+    is kept distinct from "returned the text unchanged": only the latter says something
+    about the text, and only it may be remembered."""
     if not url:
         return text  # an empty sidecar_url turns LLMLingua off
     try:
@@ -581,10 +621,11 @@ async def _call_llmlingua(url: str, text: str, ratio: float, force_reserve_digit
                 headers=headers,
             )
             resp.raise_for_status()
-            return resp.json().get("compressed", text)
+            compressed = resp.json().get("compressed")
+            return compressed if isinstance(compressed, str) else None
     except Exception as exc:
         logger.warning("G01 LLMLingua sidecar unavailable: %s — skipping compression", exc)
-        return text
+        return None
 
 
 def generate_build_time_compressed(layers_config: Dict[str, str]) -> Dict[str, str]:

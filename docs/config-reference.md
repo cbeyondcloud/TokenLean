@@ -748,10 +748,28 @@ Request throttling at the gate (token bucket). Lives at the top level, not under
 | `compress_user_messages` | `false` | ⚠ Opt-in: also apply compression to `role="user"` messages (default only compresses `system`/`assistant`) |
 | `compress_system_prompt` | `false` | ⚠ Opt-in: compress the system prompt (keep off — losing system policy/facts degrades answers) |
 | `layered_composition_enabled` | `false` | Compose a system prompt from `layers` (`base`, `role`, `task`, `dynamic`), for system messages that ask for it. A message asks by carrying a `layer_context` object, whose keys fill the layers' `{placeholders}`, and its content is **replaced** by the composed prompt. No other message is changed, and G01 removes the `layer_context` field before the provider call. |
+| `result_cache.enabled` | `true` | Remember what the sidecar made of each message, in Redis under the tenant's key prefix, so a chat that resends its history sends the sidecar only what is new. While the sidecar answers, the text sent to the model is the same with it on or off. See "Reusing compression results" below. Tenant portal switch |
+| `result_cache.ttl_seconds` | `3600` | How long an unused entry is kept; renewed each time it is used. `0` turns the cache off. Operator only |
+| `max_compressed_messages` | `0` | Compress only the oldest N eligible messages of a conversation (`0` = all). Tenant portal setting. It bounds the time a long history takes the first time it is seen and **lowers** the tokens saved on it. N counts from the start of the history as the caller sends it, including turns history compaction drops, so while the settings that decide which messages are eligible (the limit, `min_chars_to_compress`, the compressed roles, `x_compress_user`) stay the same, the limit never changes history already sent; with compaction on, later messages in the kept window may go uncompressed |
 
 Also in the template: `min_chars_to_compress` (100), `reduction_threshold` (0.95), `selective_context_enabled` (false) / `selective_context_max_tokens` (4000), `force_reserve_digit` (true, protects IDs/dates), and `deterministic_fallback` (false — a zero-LLM regex prose compressor that engages only when LLMLingua reduced nothing, e.g. sidecar down; protects code/paths/identifiers byte-for-byte).
 
-**What compression never changes.** A message containing a fenced code block (a line opening with ```` ``` ```` or `~~~`) is not sent to LLMLingua or Selective Context; the deterministic fallback, which keeps code byte-for-byte, may still shorten the prose around it. Any compression is refused, and the original message sent, if it drops a negation or a scope word (`not`, `never`, `only`, `up to`, `except`, …) or if it changes or moves inline code, a URL, a file path, an identifier (`snake_case`, `camelCase`, `name(args)`, `a.b.c`) or a version number. Each refusal is logged as a warning naming the reason.
+**What compression never changes.** A message containing a fenced code block (a line opening with ```` ``` ```` or `~~~`) is not sent to LLMLingua or Selective Context; the deterministic fallback, which keeps code byte-for-byte, may still shorten the prose around it. Any compression is refused, and the original message sent, if it drops a negation or a scope word (`not`, `never`, `only`, `up to`, `except`, …) or if it changes or moves inline code, a URL, a file path, an identifier (`snake_case`, `camelCase`, `name(args)`, `a.b.c`) or a version number. Each refusal is logged as a warning naming the reason; one the result cache remembers is not logged again.
+
+#### Reusing compression results
+
+G01 makes one sidecar call for each eligible message, one after another. A chat resends its history on every turn, so without reuse each turn compresses the whole history again. With `result_cache` on, a message already compressed with the same settings is not sent to the sidecar again.
+
+- **What is held:** the compressed text, only when it was usable (shorter and faithful). When the sidecar's answer was refused as unfaithful, or was no shorter, the entry is a marker with no text. A failed call is never stored.
+- **What is not held:** nothing for a request in which PII was found and left in the text (G29 `flag`), or for system messages (by default no PII scan covers them). A request sent with `x_no_cache` neither reads nor writes. If `G29_pii_redaction.scan_roles` is narrowed so that a compressed role is not scanned, PII in that role is not detected and its compressed text can be held.
+- **Isolation and erase:** keys sit under the tenant's prefix, so tenant erase and offboarding remove them. There is no per-end-user erase; the expiry is the bound.
+- **When the sidecar times out:** a remembered result is still used, where without the cache the sidecar step would be skipped (leaving the message uncompressed, or shortened only by `deterministic_fallback` if that is on).
+- **If Redis is unavailable:** the sidecar is called as before. A request never fails because of this cache.
+- **Redis size:** entries grow with the number of active conversations. Size Redis for them, since a full instance may evict any key that has an expiry.
+- **After changing the sidecar model:** older entries are used until they expire.
+- **Metric:** `token_opt_g01_result_cache_total{tenant_id,result}` with `result` = `hit`, `miss`, `sidecar_failed` or `error`.
+
+The first time a long history is seen there is nothing to reuse; `max_compressed_messages` is the bound for that case.
 
 #### Prefix-cache floor (operator-only, default off)
 

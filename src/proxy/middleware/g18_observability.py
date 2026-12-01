@@ -392,6 +392,13 @@ PII_REDACTIONS_TOTAL = Counter(
     "refused); `entity_type` is the detector class (EMAIL, US_SSN, …)",
     ["tenant_id", "entity_type", "action"],
 )
+G01_RESULT_CACHE_TOTAL = Counter(
+    "token_opt_g01_result_cache_total",
+    "Compression sidecar results looked up per message. `result` is hit (remembered, no "
+    "sidecar call), miss (sidecar called), sidecar_failed (call failed, nothing stored) or "
+    "error (Redis failed; the sidecar was called)",
+    ["tenant_id", "result"],
+)
 GUARDRAIL_EVENTS_TOTAL = Counter(
     "token_opt_guardrail_events_total",
     "Prompt-injection / jailbreak events from G30, one increment per flagged or blocked "
