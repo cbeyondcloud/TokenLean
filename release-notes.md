@@ -21,6 +21,18 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-01
+
+### Tools to test a history-compaction share before raising it — Enhancement (OSS)
+The benchmark can now build sample sets kept apart from the published ones, have the direct model
+answer every request twice, and judge a `compact_pct` level against that noise floor
+(`--dataset-file`, `--noise-fraction`, `pin_config.py --profile history-25|no-compression`).
+A first run found 25% compaction harmed coding sessions' next steps (paired against the model's
+own second answer), so the default stays 0. The strict rule also failed at 0, where the
+differences could not be told apart from chance.
+A request too big to send to the provider directly is left out of both arms and named in the
+results; more than 5% left out blocks publishing. See `examples/benchmark/run_ab.md`.
+
 ## 2026-11-30
 
 ### You now choose how much conversation history is compacted — Enhancement (OSS + Enterprise)

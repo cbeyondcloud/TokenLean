@@ -99,6 +99,12 @@ def unpublishable(traj: dict | None, full: dict | None) -> list:
         if s["stable"] is False:
             why.append(f"{s['profile']} [{s['config_arm']}]: passes differ by more than 2 "
                        "points; enlarge the sample or rerun")
+    for x in (traj or {}).get("left_out", []):
+        if x["over_limit"]:
+            why.append(f"{x['profile']}: {x['requests']} of {x['of']} requests left out as too "
+                       "large, over the limit")
+    for name in (traj or {}).get("scenarios_without_results", []):
+        why.append(f"{name}: no results at all, so it would be missing from the table")
     meta = (traj or {}).get("meta") or {}
     if traj is not None and meta.get("grader") != GRADER_VERSION:
         why.append("the recorded-session results were graded by an older quality check")
@@ -243,7 +249,11 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str,
     for i, r in enumerate(srows, 1):
         noise = (f"{r['noise']:.1f}% of {r['noise_n']}" if r["noise"] is not None else "n/a")
         regress = "n/a" if r["regress"] is None else f"{r['regress']:.1f}% of {r['graded']}"
+        left = next((x for x in (traj or {}).get("left_out", [])
+                     if x["profile"] == r["profile"]), None)
         flags = ("" if r["complete"] else " (INCOMPLETE)") + \
+                (f" ({left['requests']} of {left['of']} requests left out: too large to send "
+                 "directly)" if left else "") + \
                 (" (passes differ by more than 2 points)" if r["stable"] is False else "")
         prompt = f"{r['median_prompt']:,}" if r["median_prompt"] else "n/a"
         L.append(f"| {i} | {r['scenario']}{flags} | {r['config']} | {r['requests']} | {prompt} | "
@@ -305,6 +315,13 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str,
                      "only): " + "; ".join(
                          f"{s['profile']} [{s['config_arm']}] direct {s['judge']['direct_mean']}, "
                          f"proxy {s['judge']['proxy_mean']} (n={s['judge']['n']})" for s in judged) + ".")
+            L.append("")
+        left_out = [s for s in traj["scenarios"] if s.get("excluded_too_large")]
+        if left_out:
+            L.append("Left out of both arms because the direct provider refused them as larger "
+                     "than the model's window, so there was nothing to compare: " + "; ".join(
+                         f"{s['profile']} [{s['config_arm']}] {s['excluded_too_large']}"
+                         for s in left_out) + ".")
             L.append("")
         checks = traj.get("checks") or {}
         for n in checks.get("lever_not_fired") or []:

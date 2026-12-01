@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from collections import defaultdict
@@ -568,6 +569,12 @@ def _cache_tokens(usage) -> tuple:
     return read, write
 
 
+def _compact_pct_in(opt: dict):
+    desc = ((opt.get("step_savings") or {}).get("G10") or {}).get("description") or ""
+    found = re.search(r"(\d+)% of history", desc)
+    return int(found.group(1)) if found else None
+
+
 def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_tokens: int,
                x_controls: dict, tenant: str | None, timeout: float, tools: list = None) -> dict:
     url = base_url.rstrip("/") + "/v1/chat/completions"
@@ -651,6 +658,8 @@ def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_toke
             # provider's count): attribution only, never a savings figure.
             "step_savings": {g: int((v or {}).get("abs_saving") or 0)
                              for g, v in (opt.get("step_savings") or {}).items()},
+            # The history share the proxy says it applied, when the history window fired.
+            "compact_pct_seen": _compact_pct_in(opt),
             "assistant_msg": _assistant_msg(content, tcs)}
 
 
@@ -1211,6 +1220,11 @@ def main() -> int:
                          "part of `full` or the blend")
     ap.add_argument("--scenarios", default="",
                     help="trajectories: comma list of scenario profiles to run (default: all built)")
+    ap.add_argument("--dataset-file", default="",
+                    help="trajectories: a different built set, e.g. temp/trajectory_calibration.jsonl")
+    ap.add_argument("--noise-fraction", type=float, default=None,
+                    help="trajectories: share of requests the direct arm answers twice "
+                         "(default 0.25; 1.0 prints the history-compaction pass rule)")
     ap.add_argument("--passes", type=int, default=1,
                     help="trajectories: proxy-arm passes over the whole set (median is reported)")
     ap.add_argument("--config-arm", default="defaults",
@@ -1265,7 +1279,8 @@ def main() -> int:
 
     if httpx is None:
         return _fail("httpx is required — pip install httpx")
-    if not args.api_key:
+    # --report-only re-reads a run log and calls nothing, so it needs no key.
+    if not args.api_key and not args.report_only:
         return _fail("set --api-key (or PROXY_API_KEY) to your proxy key (tok-...)")
     if not DATASET.exists() or not SCHEDULE.exists():
         return _fail("dataset artifacts missing — run build_public_dataset.py first")

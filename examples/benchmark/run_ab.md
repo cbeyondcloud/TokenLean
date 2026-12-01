@@ -343,13 +343,56 @@ figure.
 `pin_config.py --profile budget-compaction` writes the default pin with budget-driven history
 compaction on and the default history window off; run with `--config-arm budget-compaction` so
 its rows are labelled as not a default install. If the group an arm exists to measure records no
-step on the first requests, the run stops with exit 4. Thresholds are never changed by a profile.
+step on the first requests, the run stops with exit 4. A profile changes only what its entry in `pin_config.py` lists.
 On the scenarios built here budget compaction does not reach its shipped trigger (85% of the
 usable window): the long chats are about 82% of a 128K window and no longer session can be sent on
 the direct arm. A published table says so instead of carrying a row for it.
 
 The run log (`temp/trajectory_run/calls.jsonl`) is appended as calls complete, so an interrupted run
 resumes without paying twice, and `--report-only` rebuilds the results from it.
+
+### Choosing a history-compaction share (calibration)
+
+`G10_memory.compact_pct` ships at 0. This is how a level is tested before anyone raises it.
+
+```bash
+python examples/benchmark/build_trajectory_dataset.py --set calibration     # and --set heldout
+python examples/benchmark/pin_config.py --profile history-25                # then restart the proxy
+python examples/benchmark/run_ab.py --workload trajectories --passes 1 --noise-fraction 1.0     --dataset-file examples/benchmark/temp/trajectory_calibration.jsonl --config-arm history-25 \
+    --run-dir examples/benchmark/temp/calibration_run
+```
+
+The two sample sets are the sessions that come next in each source's seeded order after the
+published ones (30 long-chat questions and 20 coding sessions each). They share no session with
+the published set or with each other; they are not independent of it in every respect (one coding
+session works on the same SWE-rebench task as a published one, and a few long-chat turns recur,
+because the source reuses filler conversations). `--dataset-file` needs its own `--run-dir`.
+
+With `--noise-fraction 1.0` the direct arm answers every request twice and the run prints a pass
+rule: on long chat and on coding, each on its own, the proxy must fail no more often than the
+direct arm does against itself. The rule passes nothing on partial evidence: a missing session or
+request, a missing second answer, an unanswered judge verdict, or a proxy that does not show the
+setting its label names, all fail it. A request the direct provider refuses as larger than the
+model's window is left out of both arms and counted. This holds for every recorded-session run:
+the affected table row says how many were left out, and a scenario missing more than 5% of its
+requests (or all of them) is not publishable. `--profile no-compression` is the control
+arm with prompt compression off.
+
+**Read the rule's limit before using it.** It allows no margin for chance, so two arms that do not
+really differ will often "fail" it. The run therefore prints the paired comparison beside it (how
+many requests only the proxy failed, how many only the second direct answer failed, and a sign
+test). A rule failure counts as harm only when that comparison says the difference is not chance.
+
+**What the 2026-12-01 run showed** (gpt-4o-mini; 80 coding requests all graded, and 29 long-chat
+requests of which 15 or 16 could be graded; a configuration check, not a published benchmark
+result; run before this tooling was committed, with the 25% arm about 2.5 hours before the two
+arms at 0).
+Every arm failed the rule, including the shipped default and the compression-off arm. At 25%
+compaction, coding harm was clear in the paired comparison (21 requests only the proxy failed
+against 5 only the direct arm failed, p = 0.0025), so the default stays at 0. At 0, with
+compression on or off, coding differences could not be told apart from chance; that does not
+certify 0 as free of quality effects at this sample size. Long chat had too few graded requests
+to settle either way.
 
 ### The illustrative blend (`--workload full`)
 
