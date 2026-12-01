@@ -701,6 +701,19 @@ groups:
     reduction_threshold: 0.95
     compress_user_messages: false
     compress_system_prompt: false
+    # What the sidecar made of a message is remembered in Redis, under the tenant's key
+    # prefix, so a chat that resends its history sends the sidecar only what is new. The
+    # text sent to the model is the same with it on or off. An entry holds the compressed
+    # text only when it was used, otherwise a marker with no text. Nothing is stored for
+    # a request in which PII was found and left in the text, or for system messages, and
+    # a request sent with x_no_cache neither reads nor writes. Size Redis for it.
+    result_cache:
+      enabled: true
+      ttl_seconds: 3600          # renewed each time an entry is used
+    # Compress only the oldest N eligible messages of a request (0 = all). Bounds how
+    # long a long history takes the first time it is seen, and LOWERS the tokens saved
+    # on it. Chosen by position, so history already sent never changes between turns.
+    max_compressed_messages: 0
     # Layered composition, opt-in per request: a system message that carries a
     # `layer_context` object (e.g. {"domain": "billing", "task_description": "..."}) has
     # its content REPLACED by these layers, filled from that object. Messages without it

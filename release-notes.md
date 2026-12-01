@@ -23,6 +23,17 @@ date changes.
 
 ## 2026-12-01
 
+### Long chats are no longer compressed from scratch on every turn — Enhancement (OSS + Enterprise)
+Prompt compression makes one call per earlier assistant message and remembered nothing. Results are
+now reused per tenant for an hour, renewed while used; none are stored when PII was left in the text,
+for system messages or with `x_no_cache`. The model gets the same text, so savings do not change.
+On five local long chats (about 245 messages compressed each, one request at a time, compressor
+only): 158-176 s the first time, 0.1-0.2 s repeated, 0.6-0.7 s with one new turn. A first request is
+no faster; `max_compressed_messages` (ships 0, no limit) bounds it and saves fewer tokens (at 100,
+66 s instead of 167 s on one chat; 4.4% of the prompt removed instead of 10.7% across the five).
+- **OSS:** result reuse, the limit, a metric and a deploy readiness check.
+- **[Enterprise]:** a portal switch and the limit as a tenant setting — <https://tokenlean.cbeyond.cloud/>
+
 ### Tools to test a history-compaction share before raising it — Enhancement (OSS)
 The benchmark can now build sample sets kept apart from the published ones, have the direct model
 answer every request twice, and judge a `compact_pct` level against that noise floor

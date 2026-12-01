@@ -119,9 +119,12 @@ class TestItGuardsEveryCompressorNotJustLLMLingua:
 
         from middleware.g01_compression import G01Compression
         src = inspect.getsource(G01Compression.process_request)
-        assert "_is_faithful_compression(content, compressed)" in src
-        assert src.index("_call_llmlingua") < src.index("_is_faithful_compression")
-        assert src.index("_prose_compress_text") < src.index("_is_faithful_compression")
+        # The acceptance call, not the first mention: the result cache is also handed the
+        # check, to decide whether an entry may hold text.
+        acceptance = "_is_faithful_compression(content, compressed)"
+        assert acceptance in src
+        assert src.index("_call_llmlingua") < src.index(acceptance)
+        assert src.index("_prose_compress_text") < src.index(acceptance)
 
     def test_refusing_sends_the_original_not_a_partial(self):
         import inspect
