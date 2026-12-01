@@ -375,10 +375,12 @@ class G01Compression:
         # compresses only what is new.
         result_cache = compression_cache.RequestCache(ctx, cfg)
         # Optional bound for a long history seen for the first time: compress only the
-        # OLDEST N eligible messages (0 = all of them). Chosen by position, so every turn
-        # picks the same messages and history already sent never changes. A limit on time
-        # or on new calls would compress an older message on a later turn, rewriting the
-        # prefix the provider had cached.
+        # OLDEST N eligible messages (0 = all of them). Chosen by position in the history
+        # as the caller sends it, counting turns the history window drops, so every turn
+        # picks the same messages and, with unchanged settings, the limit never changes
+        # history already sent. A
+        # limit on time or on new calls would compress an older message on a later turn,
+        # rewriting the prefix the provider had cached.
         limit = _max_compressed_messages(cfg)
         eligible_seen = 0
 
@@ -387,13 +389,13 @@ class G01Compression:
         changed_indices: List[int] = []
         for _i, msg in enumerate(ctx.messages):
             role = msg.get("role", "")
-            if role in compressible_roles and _i not in dropped_unread:
+            if role in compressible_roles:
                 content = msg.get("content", "")
                 min_chars = cfg.get("min_chars_to_compress", 100)
                 reduction_threshold = cfg.get("reduction_threshold", 0.95)
                 if isinstance(content, str) and len(content) > min_chars:
                     eligible_seen += 1
-                    if limit and eligible_seen > limit:
+                    if _i in dropped_unread or (limit and eligible_seen > limit):
                         compressed_messages.append(msg)
                         continue
                     compressed = content

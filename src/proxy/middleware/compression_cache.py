@@ -16,9 +16,9 @@ A failed call is never remembered: it says nothing about the text.
 
 Storage is Redis under the tenant's key prefix (so tenant erase and offboarding remove it),
 with an expiry that is renewed on use. Nothing is written for a request in which PII was
-found and left in the text, nor for system messages (the request-side PII scan skips them
-by default; their scan, G31, runs after this stage), and ``x_no_cache`` neither reads nor
-writes. If Redis fails, the sidecar is called as before; a request never fails because of
+found and left in the text, nor for system messages (by default no PII scan covers them:
+G29 skips the role, and G31's PII pass is off by default and runs after this stage), and
+``x_no_cache`` neither reads nor writes. If Redis fails, the sidecar is called as before; a request never fails because of
 this cache.
 """
 import hashlib
@@ -70,7 +70,9 @@ class RequestCache:
         self.counts[result] = self.counts.get(result, 0) + 1
 
     def _key(self, url: str, ratio: float, reserve_digit: bool, text: str, original: str) -> str:
-        parts = [FORMAT_VERSION, url, repr(float(ratio)), bool(reserve_digit), text,
+        # repr, not float(): an unreadable ratio must reach the sidecar call, which fails
+        # safe, instead of raising here.
+        parts = [FORMAT_VERSION, url, repr(ratio), bool(reserve_digit), text,
                  None if original == text else original]
         digest = hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()
         return f"{getattr(self._ctx, 'redis_prefix', '') or ''}g01:result:{digest}"
@@ -121,7 +123,10 @@ class RequestCache:
             return None
         self._count("miss")
         if self.may_store and role != "system":
-            if len(result) >= len(text):
+            # An empty answer counts as "gained nothing": G01 treats it as no result and
+            # still runs the fallback, so remembering it as refused would change what is
+            # sent on the next turn.
+            if not result or len(result) >= len(text):
                 value = _NO_GAIN_MARK
             elif is_faithful(original, result):
                 value = _USABLE + result

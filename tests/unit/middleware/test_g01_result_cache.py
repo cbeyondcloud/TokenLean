@@ -127,7 +127,8 @@ async def test_a_new_turn_sends_only_the_new_message_to_the_sidecar(monkeypatch,
     lambda text: text,                                    # nothing removed
     lambda text: text.replace("step", "stage")[:-40],     # shorter, still faithful or not
     lambda text: None,                                    # sidecar down
-], ids=["used", "no-gain", "cut", "down"])
+    lambda text: "",                                      # an empty answer
+], ids=["used", "no-gain", "cut", "down", "empty"])
 @pytest.mark.parametrize("fallback", [False, True])
 async def test_the_messages_sent_are_the_same_with_the_cache_on_off_or_broken(
         monkeypatch, behave, fallback):
@@ -315,6 +316,51 @@ async def test_the_metric_counts_what_happened(monkeypatch, redis):
         "hit": 5, "miss": 3, "sidecar_failed": 2}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ratio", [None, "50%"])
+async def test_an_unreadable_ratio_never_fails_the_request(monkeypatch, redis, ratio):
+    _install(monkeypatch, _Sidecar(lambda text: None))     # the sidecar rejects it
+    ctx = await _run(_ctx(_chat(2), compression_ratio_target=ratio))
+    assert ctx.messages == _chat(2)
+
+
+class _Pruner:
+    """Stands in for Selective Context: keeps the part every `_variant` shares."""
+
+    def prune_context(self, text):
+        head = text.split(" | ")[0]
+        return head, (0.5 if head != text else 1.0)     # 0.5: well past G01's threshold
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [False, True])
+async def test_with_pruning_on_the_cache_changes_nothing_sent(monkeypatch, redis, fallback):
+    monkeypatch.setattr(G01Compression, "_get_selective_pruner", lambda *_: _Pruner())
+    messages = [{"role": "assistant", "content": _message(0) + " | an aside about lunch"},
+                {"role": "user", "content": "next?"}]
+    sent = []
+    for cache_on in (False, True, True):
+        _install(monkeypatch, _Sidecar())
+        ctx = await _run(_ctx(messages, result_cache={"enabled": cache_on},
+                              deterministic_fallback=fallback))
+        sent.append((ctx.messages, _steps(ctx)))
+    assert sent[0] == sent[1] == sent[2] and sent[0][0] != messages
+
+
+@pytest.mark.asyncio
+async def test_messages_that_prune_to_the_same_text_do_not_share_a_decision(monkeypatch, redis):
+    """Faithfulness is judged against the original, so the original is part of the key."""
+    monkeypatch.setattr(G01Compression, "_get_selective_pruner", lambda *_: _Pruner())
+    head = _message(0)
+    sidecar = _install(monkeypatch, _Sidecar())
+    for tail in (" | an aside", " | but never delete the production database"):
+        await _run(_ctx([{"role": "assistant", "content": head + tail},
+                         {"role": "user", "content": "next?"}]))
+    assert len(sidecar.texts) == 2 and sidecar.texts[0] == sidecar.texts[1]
+    assert len(redis.store) == 2
+    assert sorted(v[:1] for v in redis.store.values()) == ["R", "T"]
+
+
 # ─── Oldest-N limit ──────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio
@@ -339,6 +385,19 @@ async def test_the_limit_never_changes_history_already_sent(monkeypatch, redis, 
         current = (await _run(_ctx(_chat(turns), **kw))).messages
         assert current[:len(previous)] == previous
         previous = current[:-1]
+
+
+@pytest.mark.asyncio
+async def test_turns_the_history_window_drops_still_count_towards_the_limit(monkeypatch, redis):
+    """If they did not, each turn the window moved would hand a slot to a message that
+    had already been sent uncompressed."""
+    import middleware.g10_memory as g10
+
+    sidecar = _install(monkeypatch, _Sidecar())
+    first_assistant = 2
+    monkeypatch.setattr(g10, "turns_window_will_drop_unread", lambda ctx: {first_assistant})
+    await _run(_ctx(_chat(5), max_compressed_messages=2))
+    assert sidecar.texts == [_message(1)]
 
 
 @pytest.mark.asyncio
