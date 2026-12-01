@@ -909,21 +909,150 @@ def test_calibration_sets_never_overlap_the_published_sessions():
         builder.CALIBRATION_SIZES["traj_code_sweagent"] == 20
 
 
-def _calib(proxy, noise, noise_n=40, complete=True, drop=None):
-    rows = [{"profile": p, "config_arm": "history-25", "complete": complete,
-             "noise_failures": noise, "noise_n": noise_n,
-             "passes": [{"regressed": proxy, "graded": 40, "requests": 40}]}
-            for p in ("traj_longmem", "traj_code_openhands", "traj_code_sweagent") if p != drop]
-    return tw.calibration_verdict({"scenarios": rows}, "history-25")
+SIZES = {"traj_longmem": 30, "traj_code_openhands": 10, "traj_code_sweagent": 10}
+
+
+def _calib(proxy=0, noise=0, config="history-25", drop=None, **over):
+    rows = []
+    for p in SIZES:
+        if p == drop:
+            continue
+        row = {"profile": p, "config_arm": config, "complete": True, "sessions": SIZES[p],
+               "noise_failures": noise, "noise_n_requests": 40, "noise_unjudged": 0,
+               "paired": {"proxy_only": proxy, "direct_only": noise},
+               "compact_pcts_seen": [25] if config == "history-25" else [],
+               "groups_fired": {"G10": 90.0} if config == "history-25" else {},
+               "excluded_too_large": 0, "excluded_sessions": 0,
+               "passes": [{"regressed": proxy, "graded": 40, "requests": 40, "unjudged": 0}]}
+        for key, value in over.items():
+            if key in row["passes"][0]:
+                row["passes"][0][key] = value
+            else:
+                row[key] = value
+        rows.append(row)
+    return tw.calibration_verdict({"scenarios": rows}, config, SIZES)
 
 
 def test_a_level_passes_only_if_the_proxy_fails_no_more_than_the_direct_arm_against_itself():
     assert _calib(proxy=3, noise=3)["passed"]
     assert not _calib(proxy=4, noise=3)["passed"]
-    assert not _calib(proxy=0, noise=5, complete=False)["passed"]      # a partial set proves nothing
-    assert not _calib(proxy=0, noise=5, noise_n=10)["passed"]          # not every item repeated
-    assert not _calib(proxy=0, noise=5, drop="traj_longmem")["passed"]
-    assert not _calib(proxy=0, noise=5, drop="traj_code_sweagent")["passed"]
+
+
+@pytest.mark.parametrize("breakage", [
+    {"complete": False}, {"noise_n_requests": 10},
+    {"unjudged": 38},             # answers still waiting for a judge are not "no failures"
+    {"noise_unjudged": 1},
+    {"sessions": 2},              # --limit, or a partly built sample
+    {"drop": "traj_longmem"}, {"drop": "traj_code_sweagent"}])
+def test_nothing_passes_on_partial_evidence(breakage):
+    v = _calib(proxy=0, noise=5, **breakage)
+    assert not v["passed"]
+    assert any(w["gaps"] for w in v["workloads"].values())
+
+
+def test_sessions_left_out_as_too_large_count_toward_the_sample():
+    rows = []
+    for p, n in SIZES.items():
+        out = 1 if p == "traj_longmem" else 0
+        rows.append({"profile": p, "config_arm": "defaults", "complete": True,
+                     "sessions": n - out, "excluded_sessions": out, "excluded_too_large": out,
+                     "noise_failures": 0, "noise_n_requests": 40, "noise_unjudged": 0,
+                     "paired": {"proxy_only": 0, "direct_only": 0}, "compact_pcts_seen": [],
+                     "groups_fired": {},
+                     "passes": [{"regressed": 0, "graded": 40, "requests": 40, "unjudged": 0}]})
+    v = tw.calibration_verdict({"scenarios": rows}, "defaults", SIZES)
+    assert v["passed"] and v["workloads"]["long chat"]["excluded_too_large"] == 1
+
+
+def test_a_few_legitimately_ungraded_requests_do_not_reject_valid_data():
+    """A long-chat answer can be ungraded because both arms were wrong: that is a result."""
+    assert _calib(graded=15)["passed"]
+
+
+@pytest.mark.parametrize("config, over, ok", [
+    ("history-25", {}, True),
+    ("history-25", {"compact_pcts_seen": [], "groups_fired": {}}, False),   # no restart
+    ("history-25", {"compact_pcts_seen": [100]}, False),
+    ("defaults", {}, True),
+    ("defaults", {"compact_pcts_seen": [25]}, False),
+    ("no-compression", {"groups_fired": {"G01": 50.0}}, False),
+    ("no-compression", {}, True)])
+def test_an_arm_must_show_the_setting_its_label_names(config, over, ok):
+    v = _calib(config=config, **over)
+    assert v["passed"] is ok and (v["setting_problem"] is None) is ok
+
+
+def test_the_paired_comparison_is_reported_with_a_sign_test():
+    w = _calib(proxy=7, noise=2)["workloads"]["long chat"]
+    assert (w["only_proxy_failed"], w["only_direct_failed"]) == (7, 2)
+    assert tw.sign_test_p(21, 5) == pytest.approx(0.0025, abs=0.0001)
+    assert tw.sign_test_p(4, 0) == pytest.approx(0.125) and tw.sign_test_p(0, 0) == 1.0
+
+
+def test_the_compaction_share_is_read_from_the_proxys_own_step(monkeypatch):
+    b = _call_proxy(monkeypatch, _proxy_payload(step_savings={"G10": {
+        "abs_saving": 9, "description": "History window: 4 turns \u2192 summary (25% of history, newest 6 exchanges kept)"}}))
+    assert b["compact_pct_seen"] == 25
+    assert _call_proxy(monkeypatch, _proxy_payload())["compact_pct_seen"] is None
+
+
+def test_a_request_too_large_for_the_direct_provider_is_left_out_of_both_arms(harness, monkeypatch):
+    """Otherwise one such request leaves the run incomplete for ever, and unpublishable."""
+    tmp, counts, _ = harness
+    real = run_ab.call_direct
+
+    def direct(model, messages, mt, **kw):
+        if any("order W2" not in (m.get("content") or "") and "and W2?" in (m.get("content") or "")
+               for m in messages):
+            raise RuntimeError("This endpoint's maximum context length is 128000 tokens")
+        return real(model, messages, mt, **kw)
+
+    monkeypatch.setattr(run_ab, "call_direct", direct)
+    assert tw.run(_args(tmp / "run", passes=2, workers=1), PRICES, ENV) == 0
+    report = _results(tmp)
+    s = report["scenarios"][0]
+    assert s["complete"] and s["requests"] == 6 and s["excluded_too_large"] == 6
+    assert report["meta"]["errored"] == []
+    before = dict(counts)
+    assert tw.run(_args(tmp / "run", passes=2, workers=1), PRICES, ENV) == 0
+    assert counts == before                                  # remembered, not retried
+    assert "larger than the model's window" in render_results.render(report, None, "c", "d")
+
+
+def test_any_other_direct_error_still_makes_the_run_incomplete(harness, monkeypatch):
+    tmp, _, _ = harness
+
+    def direct(*a, **k):
+        raise RuntimeError("invalid request: bad tool schema")
+
+    monkeypatch.setattr(run_ab, "call_direct", direct)
+    assert tw.run(_args(tmp / "run", passes=1), PRICES, ENV) == run_ab.EXIT_INCOMPLETE
+
+
+def test_another_dataset_needs_its_own_run_folder_and_is_stamped_with_its_own_hash(harness):
+    tmp, counts, _ = harness
+    other = tmp / "other.jsonl"
+    other.write_bytes(tw.DATASET.read_bytes())
+    assert tw.run(_args("", dataset_file=str(other)), PRICES, ENV) == 1 and counts == {"a": 0, "b": 0}
+    assert tw.run(_args(tmp / "run", passes=1, dataset_file=str(other)), PRICES, ENV) == 0
+    import hashlib
+    assert _results(tmp)["meta"]["dataset_sha256"] == hashlib.sha256(other.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize("bad", [-0.1, 1.5])
+def test_the_noise_share_must_be_a_share(harness, bad):
+    tmp, counts, _ = harness
+    assert tw.run(_args(tmp / "run", noise_fraction=bad), PRICES, ENV) == 1
+    assert counts == {"a": 0, "b": 0}
+
+
+def test_the_compression_off_profile_changes_only_compression():
+    template = {"groups": {"G1_compression": {"enabled": True, "compression_ratio_target": 0.5}}}
+    base, _ = pin_config.build(json.loads(json.dumps(template)), None, "openai")
+    off, _ = pin_config.build(json.loads(json.dumps(template)), None, "openai", "no-compression")
+    assert off["groups"]["G1_compression"]["enabled"] is False
+    off["groups"]["G1_compression"]["enabled"] = True
+    assert off == base
 
 
 def test_every_request_gets_a_second_direct_answer_when_asked(harness):

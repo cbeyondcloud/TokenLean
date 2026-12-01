@@ -316,7 +316,7 @@ def grade_gold_answer(direct_correct, cand_correct) -> dict:
     regression. Both wrong: no evidence either way about what the cut cost, so ungraded,
     which counts no saving (the direct arm failing must not earn the proxy a saving)."""
     if direct_correct is None or cand_correct is None:
-        return _ungraded("not judged")
+        return _ungraded("not judged", needs_judge=True)
     if cand_correct:
         return _graded(True, "judge", "proxy answer correct")
     if direct_correct:
@@ -343,6 +343,8 @@ def call_key(rec: dict) -> tuple:
         # A verdict asked under another version of the check: kept (it was paid for), never
         # used, and the question counts as unanswered.
         return ("J", f"old-{rec.get('kind')}-{rec.get('grader')}", rec.get("which"), rec["label"])
+    if rec["arm"] == "X":
+        return ("X", rec["label"])
     if rec["arm"] == "A":
         return ("A", rec["rep"], rec["label"])
     if rec["arm"] == "B":
@@ -444,11 +446,20 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
 
     for profile, preqs in by_profile.items():
         # The direct arm's own answer noise: a second direct answer graded against the first.
-        noise_n = noise_fail = 0
+        noise_n = noise_fail = noise_n_requests = noise_unjudged = 0
+        noise_grades = {}
+        # Requests the direct provider refused as too large: out of BOTH arms, and counted.
+        too_large = {r["label"] for r in preqs if ("X", r["label"]) in calls}
+        excluded_sessions = {r["session"] for r in preqs} - {
+            r["session"] for r in preqs if r["label"] not in too_large}
+        preqs = [r for r in preqs if r["label"] not in too_large]
         for r in preqs:
             a0, a1 = calls.get(("A", 0, r["label"])), calls.get(("A", 1, r["label"]))
             if a0 and a1:
                 g = _grade(profile, a1, a0, r, verdicts, "A:1", same)
+                noise_n_requests += 1
+                noise_unjudged += bool(g.get("needs_judge"))
+                noise_grades[r["label"]] = g
                 if g["graded"]:
                     noise_n += 1
                     noise_fail += not g["passed"]
@@ -464,7 +475,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                              and k[3] in labels})
             if not passes:
                 continue
-            pass_rows, session_held, routed = [], {}, set()
+            pass_rows, session_held, routed, pcts_seen = [], {}, set(), set()
             groups, steps = {}, {}
             for p in passes:
                 row = {"pass": p, "requests": 0, "missing": 0, "a_prompt": 0, "b_prompt": 0,
@@ -472,7 +483,8 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                        "a_cost_ca": 0.0, "b_cost_ca_held": 0.0, "ca_pairs": 0,
                        "graded": 0, "regressed": 0, "side_prompt": 0, "b_served": 0,
                        "negative_requests": 0, "failures": [], "_a_secs": [], "_b_secs": [],
-                       "graded_by": {"rule": 0, "judge": 0, "ungraded": 0}}
+                       "graded_by": {"rule": 0, "judge": 0, "ungraded": 0},
+                       "unjudged": 0, "paired": {"proxy_only": 0, "direct_only": 0}}
                 for r in preqs:
                     a, b = calls.get(("A", 0, r["label"])), calls.get(("B", config, p, r["label"]))
                     if not a or not b:
@@ -495,6 +507,16 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                         row["ca_pairs"] += 1
                     row["graded"] += g["graded"]
                     row["graded_by"][g["method"]] += 1
+                    row["unjudged"] += bool(g.get("needs_judge"))
+                    ng = noise_grades.get(r["label"])
+                    if ng is not None:
+                        p_fail = g["graded"] and not g["passed"]
+                        d_fail = ng["graded"] and not ng["passed"]
+                        row["paired"]["proxy_only"] += p_fail and not d_fail
+                        row["paired"]["direct_only"] += d_fail and not p_fail
+                    pct = b.get("compact_pct_seen")
+                    if pct is not None:
+                        pcts_seen.add(int(pct))
                     if b.get("routed_model"):
                         routed.add(b["routed_model"])
                     row["regressed"] += (g["graded"] and not g["passed"])
@@ -562,6 +584,9 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                 "served_models": sorted(routed),
                 "noise_floor_pct": _pct(noise_fail, noise_n), "noise_n": noise_n,
                 "noise_failures": noise_fail,
+                "noise_n_requests": noise_n_requests, "noise_unjudged": noise_unjudged,
+                "paired": first["paired"], "compact_pcts_seen": sorted(pcts_seen),
+                "excluded_too_large": len(too_large), "excluded_sessions": len(excluded_sessions),
                 "cost_saving_held_pct": round(statistics.median(
                     r["cost_saving_held_pct"] or 0.0 for r in done), 2),
                 # Pass 1 only: later passes re-read prompts the provider cached during pass 1.
@@ -597,27 +622,87 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
     return out
 
 
-def calibration_verdict(report: dict, config: str) -> dict:
-    """The pass rule for one history-compaction level, fixed before the calibration ran.
+def sign_test_p(a: int, b: int) -> float:
+    """Two-sided exact sign test on the discordant pairs: how likely a split at least this
+    uneven is if neither arm really fails more often than the other."""
+    n = a + b
+    if not n:
+        return 1.0
+    return min(1.0, 2 * sum(math.comb(n, i) for i in range(min(a, b) + 1)) / 2 ** n)
 
-    On EACH workload, the proxy arm's failures (first pass) must not exceed the direct
-    arm's failures against itself: a second direct answer graded by the same check over the
-    same requests. A level also fails if any request is missing, or if any request lacks
-    its second direct answer, so "no more failures" is never read off a partial set."""
+
+def _setting_in_effect(config: str, rows: list):
+    """None, or why the rows do not show the setting their label names."""
+    seen = set()
+    for s in rows:
+        seen |= set(s.get("compact_pcts_seen") or ())
+    fired = set()
+    for s in rows:
+        fired |= set(s.get("groups_fired") or ())
+    if config.startswith("history-"):
+        want = int(config.split("-", 1)[1])
+        if seen != {want}:
+            return (f"the proxy's history-window steps show {sorted(seen) or 'no compaction'}, "
+                    f"not {want}%: was it restarted with this profile?")
+    elif seen:
+        return f"history was compacted ({sorted(seen)}%) in an arm that should not compact"
+    if config == "no-compression" and "G01" in fired:
+        return "prompt compression removed tokens in the compression-off arm"
+    return None
+
+
+def calibration_verdict(report: dict, config: str, expected_sessions: dict = None) -> dict:
+    """The pass rule for one history-compaction level.
+
+    On EACH workload the proxy arm's failures (first pass) must not exceed the direct arm's
+    failures against itself, a second direct answer graded by the same check over the same
+    requests. Nothing passes on partial evidence: every session of the sample must be there
+    (``expected_sessions``, by default the calibration sizes), every request must have its
+    proxy answer and its second direct answer, every answer that needs a judge must have a
+    verdict, and the arm's setting must show in what the proxy did. Requests the direct
+    provider refused as too large are left out of both arms and counted.
+
+    The rule has no margin for chance, so the paired comparison is reported beside it: the
+    requests only the proxy arm failed against those only the second direct answer failed,
+    with a sign test. A rule failure alone is not evidence of harm."""
+    if expected_sessions is None:
+        from build_trajectory_dataset import CALIBRATION_SIZES
+        expected_sessions = CALIBRATION_SIZES
     out = {"config_arm": config, "workloads": {}, "passed": True}
+    mine = [s for s in report["scenarios"] if s["config_arm"] == config]
+    problem = _setting_in_effect(config, mine) if mine else "no results for this arm"
+    out["setting_problem"] = problem
     for name, profiles in CALIBRATION_WORKLOADS.items():
-        rows = [s for s in report["scenarios"]
-                if s["config_arm"] == config and s["profile"] in profiles]
-        proxy = sum(s["passes"][0]["regressed"] for s in rows)
+        rows = [s for s in mine if s["profile"] in profiles]
+        first = [s["passes"][0] for s in rows]
+        proxy = sum(p["regressed"] for p in first)
         noise = sum(s["noise_failures"] for s in rows)
-        requests = sum(s["passes"][0]["requests"] for s in rows)
-        full = (len(rows) == len(profiles) and all(s["complete"] for s in rows)
-                and all(s["noise_n"] >= s["passes"][0]["graded"] for s in rows) and requests > 0)
-        passed = full and proxy <= noise
+        requests = sum(p["requests"] for p in first)
+        gaps = []
+        if len(rows) != len(profiles):
+            gaps.append("a scenario is missing")
+        for s in rows:
+            have = s["sessions"] + s.get("excluded_sessions", 0)
+            if have != expected_sessions.get(s["profile"]):
+                gaps.append(f"{s['profile']}: {have} of {expected_sessions.get(s['profile'])} sessions")
+        if any(not s["complete"] for s in rows):
+            gaps.append("requests are missing")
+        if any(s["noise_n_requests"] < s["passes"][0]["requests"] for s in rows):
+            gaps.append("not every request has a second direct answer")
+        unjudged = sum(s["passes"][0]["unjudged"] + s["noise_unjudged"] for s in rows)
+        if unjudged:
+            gaps.append(f"{unjudged} answers are waiting for a judge verdict")
+        full = not gaps and requests > 0
+        passed = full and not problem and proxy <= noise
+        only_proxy = sum(s["paired"]["proxy_only"] for s in rows)
+        only_direct = sum(s["paired"]["direct_only"] for s in rows)
         out["workloads"][name] = {
-            "requests": requests, "graded": sum(s["passes"][0]["graded"] for s in rows),
+            "requests": requests, "graded": sum(p["graded"] for p in first),
             "proxy_failures": proxy, "direct_failures_against_itself": noise,
-            "complete": full, "passed": passed}
+            "excluded_too_large": sum(s.get("excluded_too_large", 0) for s in rows),
+            "only_proxy_failed": only_proxy, "only_direct_failed": only_direct,
+            "sign_test_p": round(sign_test_p(only_proxy, only_direct), 4),
+            "complete": full, "gaps": gaps, "passed": passed}
         out["passed"] = out["passed"] and passed
     return out
 
@@ -791,6 +876,12 @@ class _Run:
                                 "error": f"{type(exc).__name__}: {exc}"[:300]})
 
 
+def too_large_for_provider(exc: Exception) -> bool:
+    """The provider refused the request as bigger than the model's window."""
+    text = str(exc).lower()
+    return "maximum context length" in text or "context_length_exceeded" in text
+
+
 def _retry(fn, attempts: int = 4):
     """Resend after a failure that says the request was REFUSED (rate limit, overload, a
     gateway error, a refused connection). Returns (result, seconds the successful attempt
@@ -821,7 +912,7 @@ def _slim(result: dict) -> dict:
     """What the log keeps of an arm's result (the answer, never the request)."""
     keep = ("content", "prompt_tokens", "completion_tokens", "tool_calls", "finish_reason",
             "cache_read_tokens", "cache_write_tokens", "routed_model", "cache_hit",
-            "provider_calls", "groups_fired", "step_savings")
+            "provider_calls", "groups_fired", "step_savings", "compact_pct_seen")
     out = {k: result[k] for k in keep if k in result}
     if "groups_fired" in out:
         out["groups_fired"] = list(out["groups_fired"])
@@ -833,6 +924,11 @@ def run(args, prices: dict, env: dict) -> int:
 
     if ab.httpx is None:
         return ab._fail("httpx is required — pip install httpx")
+    if args.dataset_file and not args.run_dir:
+        return ab._fail("--dataset-file needs its own --run-dir: the default folder holds the "
+                        "published run's log, spend cap and results")
+    if args.noise_fraction is not None and not 0.0 <= args.noise_fraction <= 1.0:
+        return ab._fail("--noise-fraction must be between 0 and 1")
     run_dir = Path(args.run_dir) if args.run_dir else DEFAULT_RUN_DIR
     run_dir.mkdir(parents=True, exist_ok=True)
     noise_fraction = NOISE_FRACTION if args.noise_fraction is None else args.noise_fraction
@@ -897,13 +993,21 @@ def run(args, prices: dict, env: dict) -> int:
 
         def direct_arm(req: dict, rep: int) -> None:
             label, tools, mt = req["label"], req["tools"], req["max_tokens"]
-            if state.have(("A", rep, label)) or not state.may_spend():
+            if state.have(("A", rep, label)) or state.have(("X", label)) or not state.may_spend():
                 return
             try:
                 a, secs = _retry(lambda: ab.call_direct(
                     direct_model, req["messages"], mt, tools=tools or None,
                     api_base=direct_base, api_key=direct_key))
             except Exception as exc:  # noqa: BLE001 — recorded; fails the run
+                if rep == 0 and too_large_for_provider(exc):
+                    # Not a failure of the run: this request cannot be sent without the
+                    # proxy at all, so there is nothing to compare. Left out of both
+                    # arms, recorded, and counted in the results.
+                    state.record({"arm": "X", "label": label, "profile": req["profile"],
+                                  "session": req["session"], "cost": 0.0,
+                                  "reason": f"direct provider: {exc}"[:300]})
+                    return
                 state.error(label, f"A{rep}", exc)
                 return
             cost = ab.price(price_model, a["prompt_tokens"], a["completion_tokens"], prices)
@@ -925,7 +1029,7 @@ def run(args, prices: dict, env: dict) -> int:
                 if pass_no == 1 and not proxy_first:
                     direct_arm(req, 0)
                 key = ("B", config, pass_no, label)
-                if state.have(key) or not state.may_spend():
+                if state.have(key) or state.have(("X", label)) or not state.may_spend():
                     b = None
                 else:
                     try:
@@ -989,6 +1093,7 @@ def run(args, prices: dict, env: dict) -> int:
                                      "harness_cost_cache_aware_usd":
                                          round(state.spent_cache_aware_this_run, 6)}) + chr(10))
 
+    state.errors = [e for e in state.errors if not state.have(("X", e["label"]))]
     nf_path = run_dir / NOT_FIRED_LOG
     not_fired = ([json.loads(ln) for ln in nf_path.read_text(encoding="utf-8").split(chr(10))
                   if ln.strip()] if nf_path.exists() else [])
@@ -998,7 +1103,10 @@ def run(args, prices: dict, env: dict) -> int:
         "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "grader": GRADER_VERSION,
         "prices_as_of": prices.get("as_of"),
-        "dataset_sha256": manifest.get("dataset_sha256"),
+        # The file actually replayed; the manifest's value only describes the published one.
+        "dataset_sha256": (hashlib.sha256(dataset.read_bytes()).hexdigest()
+                           if dataset.exists() else None),
+        "published_dataset_sha256": manifest.get("dataset_sha256"),
         "datasets": manifest.get("sources"),
         "scenario_info": {p: {"description": v.get("description"), "source": v.get("source"),
                               "sessions": v.get("sessions"), "requests": v.get("requests")}
@@ -1027,6 +1135,14 @@ def run(args, prices: dict, env: dict) -> int:
                       f"{w['proxy_failures']} vs direct-against-itself "
                       f"{w['direct_failures_against_itself']} over {w['graded']} graded -> "
                       f"{'PASS' if w['passed'] else 'FAIL'}")
+            if v["setting_problem"]:
+                print(f"  calibration {v['config_arm']}: SETTING NOT SHOWN: {v['setting_problem']}")
+            for name, w in v["workloads"].items():
+                print(f"    {name} paired: only the proxy failed {w['only_proxy_failed']}, only the "
+                      f"second direct answer failed {w['only_direct_failed']} "
+                      f"(sign test p={w['sign_test_p']}); left out as too large "
+                      f"{w['excluded_too_large']}"
+                      + (f"; incomplete: {'; '.join(w['gaps'])}" if w["gaps"] else ""))
             print(f"  calibration {v['config_arm']}: {'PASS' if v['passed'] else 'FAIL'}")
     (run_dir / RESULTS).write_text(json.dumps(report, indent=2), encoding="utf-8")
     render(report)

@@ -306,6 +306,13 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str,
                          f"{s['profile']} [{s['config_arm']}] direct {s['judge']['direct_mean']}, "
                          f"proxy {s['judge']['proxy_mean']} (n={s['judge']['n']})" for s in judged) + ".")
             L.append("")
+        left_out = [s for s in traj["scenarios"] if s.get("excluded_too_large")]
+        if left_out:
+            L.append("Left out of both arms because the direct provider refused them as larger "
+                     "than the model's window, so there was nothing to compare: " + "; ".join(
+                         f"{s['profile']} [{s['config_arm']}] {s['excluded_too_large']}"
+                         for s in left_out) + ".")
+            L.append("")
         checks = traj.get("checks") or {}
         for n in checks.get("lever_not_fired") or []:
             L.append(f"Check: the `{n['config_arm']}` setting was tried on `{n['profile']}` and "

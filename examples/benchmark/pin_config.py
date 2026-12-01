@@ -22,9 +22,10 @@ for exactly the traffic an operator runs the benchmark to look at.
 
     python examples/benchmark/pin_config.py [--operator-config PATH] [--providers openai]
 
-``--profile`` writes an OPT-IN arm for the recorded-session workload instead of the default
-pin. A profile only flips `enabled` flags that ship the other way; every threshold stays as
-shipped. Results measured under a profile are labelled as not a default install.
+``--profile`` writes an OPT-IN or control arm for the recorded-session workload instead of
+the default pin. A profile changes only what its entry in ``PROFILES`` lists (an `enabled`
+flag, or the history-compaction share); everything else stays as shipped. Results measured
+under a profile are labelled as not a default install.
 """
 from __future__ import annotations
 
@@ -171,7 +172,7 @@ def main() -> int:
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--providers", default=os.environ.get("AB_PROVIDERS", "openai"))
     ap.add_argument("--profile", default="", choices=["", *PROFILES],
-                    help="an opt-in arm for --workload trajectories (enabled flags only)")
+                    help="an opt-in or control arm for --workload trajectories (see PROFILES)")
     args = ap.parse_args()
 
     template = yaml.safe_load(Path(args.template).read_text(encoding="utf-8")) or {}
