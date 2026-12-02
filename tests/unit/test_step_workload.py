@@ -99,15 +99,18 @@ def test_recommended_arms_follow_the_class_of_each_scenario():
 
 
 def test_a_class_with_nothing_recommended_runs_the_default_config():
-    arms = {a.name: a for a in sa.arms("final", {"chat": [], "agent": []})}
-    assert sa.overlay_for(arms["recommended"], "traj_support") == {}
-    assert "bench-rec-agent" not in sa.tenants_block([arms["recommended"]])
+    arms = {a.name: a for a in sa.arms("final", {"chat": [], "agent": ["g01u"]})}
+    assert sa.overlay_for(arms["recommended"], "traj_longmem") == {}
+    assert "bench-rec-chat" not in sa.tenants_block([arms["recommended"]])
     assert not any(n.startswith("step-G10-rec") for n in arms)
 
 
-def test_recommended_arms_are_absent_until_frozen():
-    assert sa.RECOMMENDED is None
+def test_when_nothing_is_recommended_there_is_no_recommended_arm():
+    """Frozen 2026-12-02: calibration passed no candidate, so the recommended column is the
+    default install and an arm for it would only replay the defaults."""
+    assert sa.RECOMMENDED == {"chat": [], "agent": []} and sa.RECOMMENDED_NOTE
     assert all(a.kind != "recommended" for a in sa.arms("final"))
+    assert all(a.kind != "recommended" for a in sa.arms("final", {"chat": [], "agent": []}))
 
 
 def test_defaults_runs_first_and_the_steps_expected_to_do_nothing_last():
@@ -117,11 +120,15 @@ def test_defaults_runs_first_and_the_steps_expected_to_do_nothing_last():
     assert names.index("step-G10-rec-chat") < names.index("step-G01")
 
 
-def test_calibration_combines_one_history_share_with_the_other_candidates():
-    assert sa.combos("chat") == [("g10-25", "g01u"), ("g10-50", "g01u")]
-    assert sa.combos("agent") == []
+def test_calibration_combines_one_history_share_with_the_other_candidates(monkeypatch):
+    # Shipped: history shares only for chat (alternatives, never combined), one agent candidate.
+    assert sa.combos("chat") == [] and sa.combos("agent") == []
+    assert "g01u" not in sa.CLASS_CANDIDATES["chat"]
     cal = {a.name: a for a in sa.arms("calibrate")}
-    assert list(cal)[0] == "control"
+    assert list(cal) == ["control", "cand-chat-g10-25", "cand-chat-g10-50", "cand-agent-g01u"]
+    monkeypatch.setitem(sa.CLASS_CANDIDATES, "chat", ("g10-25", "g10-50", "g01u"))
+    assert sa.combos("chat") == [("g10-25", "g01u"), ("g10-50", "g01u")]
+    cal = {a.name: a for a in sa.arms("calibrate")}
     assert cal["cand-chat-g10-25+g01u"].classes == ("chat",)
     assert sa.overlay_for(cal["cand-chat-g10-50+g01u"]) == {
         "G10_memory": {"compact_pct": 50}, "G1_compression": {"compress_user_messages": True}}
@@ -390,6 +397,7 @@ def test_a_full_run_measures_each_step_on_its_own_tenant_and_resumes_free(steps)
     assert (calls["a"], len(calls["b"])) == before          # nothing called again
     md = (run / sw.RESULTS_MD).read_text(encoding="utf-8")
     assert "Out of the box" in md and "G26 context budget" in md and "NOT PUBLISHABLE" not in md
+    assert "Recommended settings: No candidate setting held quality" in md
 
 
 def test_each_arm_sends_its_own_tenant_and_switches(steps):
@@ -526,15 +534,16 @@ def test_calibration_takes_its_workloads_and_setting_check_from_the_caller():
     assert not v["passed"] and "not 25%" in v["setting_problem"]
 
 
-def test_the_recommendation_prefers_a_passing_combination_and_one_history_share():
+def test_the_recommendation_prefers_a_passing_combination_and_one_history_share(monkeypatch):
     def v(name, cls, ok):
         return {"config_arm": name, "class": cls, "passed": ok}
     cal = [v("cand-chat-g10-25", "chat", True), v("cand-chat-g10-50", "chat", True),
-           v("cand-chat-g01u", "chat", False), v("cand-agent-g01u", "agent", True)]
+           v("cand-agent-g01u", "agent", True)]
     assert sw.recommendation(cal) == {"chat": ["g10-50"], "agent": ["g01u"]}
-    cal += [v("cand-chat-g10-25+g01u", "chat", True)]
-    assert sw.recommendation(cal)["chat"] == ["g10-25", "g01u"]
     assert sw.recommendation([v("cand-chat-g10-25", "chat", False)]) == {"chat": [], "agent": []}
+    monkeypatch.setitem(sa.CLASS_CANDIDATES, "chat", ("g10-25", "g10-50", "g01u"))
+    cal += [v("cand-chat-g01u", "chat", True), v("cand-chat-g10-25+g01u", "chat", True)]
+    assert sw.recommendation(cal)["chat"] == ["g10-25", "g01u"]
 
 
 # --------------------------------------------------------------------------- #

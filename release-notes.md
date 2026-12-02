@@ -30,7 +30,9 @@ every step off (its billed tokens must equal the direct arm's), one tenant per s
 the recommended settings, chosen on calibration sets disjoint from the published one. Every step G00-G32 is
 listed, with its figure or the reason it has none; quality is held / not held / inconclusive per scenario, and
 a not-held scenario counts no saving in the blend. Each stage runs in a folder named by its manifest, so a free
-run is never resumed into a paid one. No figures are published yet.
+run is never resumed into a paid one. No figures are published yet. Calibration passed no candidate
+setting (history compaction at 25% and 50%, user-message compression for agents), so the recommended
+settings are frozen as the default install.
 - **OSS:** the harness, `step_arms.py`, `step_workload.py`, `pin_config.py --profile steps`, and the
   tool-agent calibration sets (`build_trajectory_dataset.py --step-calibration`).
 

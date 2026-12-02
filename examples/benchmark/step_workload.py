@@ -633,7 +633,9 @@ def run(args, prices: dict, env: dict) -> int:
             "stopped_at_cap": state.capped, "errored": state.errors,
             "limits": sample_limits(manifest, groups), "reconciliation":
                 tw.reconciliation(folder), "judge_model": judge_model,
-            "run_cap_usd": args.max_spend, "arm_caps_usd": caps}
+            "run_cap_usd": args.max_spend, "arm_caps_usd": caps,
+            "recommended": sa.RECOMMENDED,
+            "recommended_note": getattr(sa, "RECOMMENDED_NOTE", None)}
     rep = report(manifest, sessions, state.calls, st, meta)
     if stage == "calibrate":
         rep["recommendation"] = recommendation(rep["calibration"])
