@@ -21,6 +21,18 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-02
+
+### A prompt over the model's window now returns the provider's 400, not a 502 — Bug fix
+When the provider refused a request as the caller's own fault, most often a prompt longer than the
+model's window (now common, because long chats are sent whole), the proxy answered `502 Bad Gateway`
+with a generic message, so callers and their retry logic treated it as an outage. It now answers `400`
+with the provider's own explanation and the code `context_length_exceeded` (`content_policy_violation`
+for a content-policy refusal), in each protocol's own error shape. Other provider refusals, which can
+be the operator's fault (a disabled API, a low balance), server errors, an unknown model, and
+authentication and rate limits keep their statuses. A streamed request still answers 200 and ends with
+an error frame, because the status has already been sent.
+
 ## 2026-12-01
 
 ### Long chats are no longer compressed from scratch on every turn — Enhancement (OSS + Enterprise)
