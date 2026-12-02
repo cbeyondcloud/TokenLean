@@ -280,6 +280,13 @@ billed usage** on both arms, priced from a checked-in dated `prices.json` applie
 Nothing is self-reported: a proxy cache hit shows as **0 provider tokens** (that's the product
 working), and quality is gated on both arms.
 
+**Savings per step.** `run.ps1 --steps` (or `run.sh --steps`) replays the recorded agent sessions
+through one proxy tenant per step, plus a control with every step off, the default install and the
+recommended settings, and lists every step G00-G32 with its figure or the reason it has none. Start
+with `--quick --dry-run-cost`. How it works and how to read it:
+[run_ab.md → Savings per step and blended](run_ab.md#savings-per-step-and-blended---workload-steps).
+No per-step figures are published here yet.
+
 ### Recognized-standard datasets, verbatim
 
 We invent no question content. Items come verbatim (pinned revision + citation) from public,

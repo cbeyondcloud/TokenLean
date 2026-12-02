@@ -52,6 +52,12 @@ GRADER_VERSION = "next-step-v4"
 
 # Scenarios graded on a gold answer instead of the next action.
 GOLD_ANSWER_PROFILES = ("traj_longmem",)
+# Scenarios a caller adds (an added dataset with gold answers), graded the same way.
+EXTRA_GOLD_PROFILES: set = set()
+
+
+def is_gold(profile: str) -> bool:
+    return profile in GOLD_ANSWER_PROFILES or profile in EXTRA_GOLD_PROFILES
 
 # A config arm that exists to measure one group must show that group recording a step, or
 # the run is measuring that group's absence under its name.
@@ -415,7 +421,7 @@ def bootstrap_interval(per_session: list, resamples: int = BOOTSTRAP_RESAMPLES,
 
 def _grade(profile: str, cand: dict, direct: dict, req: dict, verdicts: dict,
            cand_which: str, same: dict = None) -> dict:
-    if profile in GOLD_ANSWER_PROFILES:
+    if is_gold(profile):
         return grade_gold_answer(verdicts.get(("A:0", req["label"])),
                                  verdicts.get((cand_which, req["label"])))
     return grade_next_action(parse_action(cand), parse_action(direct), req["recorded"],
@@ -496,7 +502,8 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                        "graded": 0, "regressed": 0, "side_prompt": 0, "b_served": 0,
                        "negative_requests": 0, "failures": [], "_a_secs": [], "_b_secs": [],
                        "graded_by": {"rule": 0, "judge": 0, "ungraded": 0},
-                       "unjudged": 0, "paired": {"proxy_only": 0, "direct_only": 0}}
+                       "unjudged": 0, "paired": {"proxy_only": 0, "direct_only": 0, "pairs": 0},
+                       "a_completion": 0, "b_completion": 0}
                 for r in preqs:
                     a, b = calls.get(("A", 0, r["label"])), calls.get(("B", config, p, r["label"]))
                     if not a or not b:
@@ -508,6 +515,8 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                     row["requests"] += 1
                     row["a_prompt"] += at
                     row["b_prompt"] += bt
+                    row["a_completion"] += int(a.get("completion_tokens") or 0)
+                    row["b_completion"] += int(b.get("completion_tokens") or 0)
                     row["b_held"] += bh
                     row["a_cost"] += a["cost"]
                     row["b_cost"] += b["cost"]
@@ -526,6 +535,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                         d_fail = ng["graded"] and not ng["passed"]
                         row["paired"]["proxy_only"] += p_fail and not d_fail
                         row["paired"]["direct_only"] += d_fail and not p_fail
+                        row["paired"]["pairs"] += bool(g["graded"] and ng["graded"])
                     pct = b.get("compact_pct_seen")
                     if pct is not None:
                         pcts_seen.add(int(pct))
@@ -598,6 +608,8 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                 "noise_failures": noise_fail,
                 "noise_n_requests": noise_n_requests, "noise_unjudged": noise_unjudged,
                 "paired": first["paired"], "compact_pcts_seen": sorted(pcts_seen),
+                "completion_tokens": {"direct": first["a_completion"],
+                                      "proxy": first["b_completion"]},
                 "excluded_too_large": len(too_large), "excluded_sessions": len(excluded_sessions),
                 "cost_saving_held_pct": round(statistics.median(
                     r["cost_saving_held_pct"] or 0.0 for r in done), 2),
@@ -613,7 +625,7 @@ def aggregate(sessions: list, calls: dict, not_fired: list = ()) -> dict:
                                 "sum_of_steps": sum(steps.values()),
                                 "residual": first["a_prompt"] - first["b_served"] - sum(steps.values())},
             }
-            if profile in GOLD_ANSWER_PROFILES:
+            if is_gold(profile):
                 def _acc(which):
                     vs = [verdicts.get((which, r["label"])) for r in preqs]
                     vs = [v for v in vs if v is not None]
@@ -666,7 +678,8 @@ def _setting_in_effect(config: str, rows: list):
     return None
 
 
-def calibration_verdict(report: dict, config: str, expected_sessions: dict = None) -> dict:
+def calibration_verdict(report: dict, config: str, expected_sessions: dict = None,
+                        workloads: dict = None, setting_check=None) -> dict:
     """The pass rule for one history-compaction level.
 
     On EACH workload the proxy arm's failures (first pass) must not exceed the direct arm's
@@ -685,9 +698,10 @@ def calibration_verdict(report: dict, config: str, expected_sessions: dict = Non
         expected_sessions = CALIBRATION_SIZES
     out = {"config_arm": config, "workloads": {}, "passed": True}
     mine = [s for s in report["scenarios"] if s["config_arm"] == config]
-    problem = _setting_in_effect(config, mine) if mine else "no results for this arm"
+    check = setting_check or _setting_in_effect
+    problem = check(config, mine) if mine else "no results for this arm"
     out["setting_problem"] = problem
-    for name, profiles in CALIBRATION_WORKLOADS.items():
+    for name, profiles in (workloads or CALIBRATION_WORKLOADS).items():
         rows = [s for s in mine if s["profile"] in profiles]
         first = [s["passes"][0] for s in rows]
         proxy = sum(p["regressed"] for p in first)
@@ -941,6 +955,183 @@ def _slim(result: dict) -> dict:
     return out
 
 
+def prepare_endpoints(args, prices: dict, env: dict):
+    """The two arms' models, keys and endpoints, checked before any spend; or an exit code."""
+    import run_ab as ab
+
+    if not args.api_key:
+        return ab._fail("set --api-key (or PROXY_API_KEY) to your proxy key (tok-...)")
+    provider = ab.resolve_providers(args.providers)[0]
+    if provider not in ab.PROVIDER_MODELS:
+        return ab._fail(f"unknown provider {provider!r}")
+    if not ab.detect_providers(env)[provider]["configured"]:
+        return ab._fail(f"provider {provider!r} has no direct-arm credentials")
+    ab.apply_litellm_env(provider, env)
+    spec = ab.PROVIDER_MODELS[provider]
+    direct_model = env.get("AB_TRAJ_DIRECT_MODEL") or ab.direct_litellm_model(spec, env)
+    proxy_model = env.get("AB_TRAJ_PROXY_MODEL") or spec["model"]
+    price_model = env.get("AB_TRAJ_PROXY_MODEL") or spec["model"]
+    # Both arms are priced as one model, so an override must name the same model on
+    # both sides (a gateway prefix may differ).
+    d_over, p_over = env.get("AB_TRAJ_DIRECT_MODEL"), env.get("AB_TRAJ_PROXY_MODEL")
+    if (d_over or p_over) and (d_over or direct_model).rsplit("/", 1)[-1] != \
+            price_model.rsplit("/", 1)[-1]:
+        return ab._fail("AB_TRAJ_DIRECT_MODEL and AB_TRAJ_PROXY_MODEL must name the same "
+                        "model: the two arms are compared and priced as one")
+    direct_base = spec.get("api_base")
+    direct_key = ((env.get(spec["key_env"]) or env.get(f"LLM_KEY_{provider.upper()}"))
+                  if direct_base else None)
+    if not ab.wait_for_health(args.proxy_url.rstrip("/") + "/health", time.time() + 180.0):
+        return ab._fail("nothing answered the proxy's /health; nothing was measured")
+    judge_model = os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini")
+    if os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_KEY_OPENAI"):
+        try:
+            ab.price(judge_model, 0, 0, prices)
+        except KeyError as exc:
+            return ab._fail(f"judge model: {exc.args[0]} An unpriced judge would never "
+                            "count toward the spend cap")
+    return {"proxy_url": args.proxy_url, "api_key": args.api_key, "timeout": args.timeout,
+            "workers": args.workers, "direct_model": direct_model, "proxy_model": proxy_model,
+            "price_model": price_model, "direct_base": direct_base, "direct_key": direct_key,
+            "prices": prices}
+
+
+def run_arm(state: _Run, sessions: list, ep: dict, config: str, *, passes: int,
+            tenant_for, x_controls: dict, noise_share, required: str = None,
+            spend_limit: float = None, workers: int = None, only=None) -> dict:
+    """Replay ``sessions`` through one proxy arm (and the direct arm where it is not logged
+    yet). Every call is logged as it completes, so a re-run resumes without paying twice.
+
+    ``tenant_for(profile)`` is the arm's tenant for a scenario; ``noise_share(profile)`` the
+    share of its requests the direct arm answers a second time; ``only(req)``, when given,
+    limits the replay to the requests it accepts. ``spend_limit`` caps what THIS call may
+    spend, direct calls included; reaching it stops this arm only. ``required`` names a
+    group the arm exists to measure: if it recorded nothing on the first requests of a
+    scenario, the whole run stops (the single-arm runner's rule). Returns
+    ``{"arm_capped": bool}``."""
+    import run_ab as ab
+
+    prices = ep["prices"]
+    start = state.spent
+    capped = {"arm": False}
+
+    def ok() -> bool:
+        if not state.may_spend():
+            return False
+        if spend_limit is not None and state.spent - start >= spend_limit:
+            capped["arm"] = True
+            return False
+        return True
+
+    def direct_arm(req: dict, rep: int) -> None:
+        label, tools, mt = req["label"], req["tools"], req["max_tokens"]
+        if state.have(("A", rep, label)) or state.have(("X", label)) or not ok():
+            return
+        try:
+            a, secs = _retry(lambda: ab.call_direct(
+                ep["direct_model"], req["messages"], mt, tools=tools or None,
+                api_base=ep["direct_base"], api_key=ep["direct_key"]))
+        except Exception as exc:  # noqa: BLE001 — recorded; fails the run
+            if rep == 0 and too_large_for_provider(exc):
+                # Not a failure of the run: this request cannot be sent without the
+                # proxy at all, so there is nothing to compare. Left out of both
+                # arms, recorded, and counted in the results.
+                state.record({"arm": "X", "label": label, "profile": req["profile"],
+                              "model": ep["direct_model"],
+                              "session": req["session"], "cost": 0.0,
+                              "reason": f"direct provider: {exc}"[:300]})
+                return
+            state.error(label, f"A{rep}", exc)
+            return
+        price_model = ep["price_model"]
+        cost = ab.price(price_model, a["prompt_tokens"], a["completion_tokens"], prices)
+        state.record({"arm": "A", "rep": rep, "label": label,
+                      "profile": req["profile"], "session": req["session"],
+                      "model": ep["direct_model"], "cost": cost, "elapsed_s": secs,
+                      "cost_cache_aware": ab.price_cache_aware(
+                          price_model, a["prompt_tokens"],
+                          a.get("cache_read_tokens"), a["completion_tokens"], prices),
+                      **_slim(a)})
+
+    def one_session(session: dict, pass_no: int) -> None:
+        # Both arms hit the same provider cache, so whichever goes second can read what
+        # the first one wrote. Half the sessions (seeded) run the proxy arm first, so
+        # neither arm is systematically handed the other's cache writes.
+        proxy_first = in_sample(session["session_id"], 0.5, "order")
+        tenant = tenant_for(session["profile"])
+        noise_fraction = noise_share(session["profile"])
+        for req in requests_of(session):
+            if only is not None and not only(req):
+                continue
+            label, tools, mt = req["label"], req["tools"], req["max_tokens"]
+            if pass_no == 1 and not proxy_first:
+                direct_arm(req, 0)
+            key = ("B", config, pass_no, label)
+            if state.have(key) or state.have(("X", label)) or not ok():
+                b = None
+            else:
+                try:
+                    b, secs = _retry(lambda: ab.call_proxy(
+                        ep["proxy_url"], ep["api_key"], ep["proxy_model"], req["messages"], mt,
+                        x_controls, tenant, ep["timeout"], tools=tools or None))
+                except Exception as exc:  # noqa: BLE001
+                    state.error(label, f"B{pass_no}", exc)
+                    b = None
+            if b is not None:
+                cost, cost_ca = ab.proxy_arm_cost(b, prices)
+                state.record({"arm": "B", "config": config, "pass": pass_no, "label": label,
+                              "profile": req["profile"], "session": req["session"],
+                              "cost": cost, "cost_cache_aware": cost_ca,
+                              "elapsed_s": secs, **_slim(b)})
+            if pass_no == 1:
+                if proxy_first:
+                    direct_arm(req, 0)
+                if in_sample(label, noise_fraction, "noise"):
+                    direct_arm(req, 1)
+            if b is None or not required:
+                continue
+            with state.lock:
+                seen = state.fire.setdefault(req["profile"], [0, 0])
+                seen[0] += 1
+                seen[1] += required in (b.get("groups_fired") or ())
+                if seen[0] >= FIRE_CHECK_AFTER and not seen[1] and state.abort is None:
+                    state.abort = (f"config arm {config!r} exists to measure {required}, "
+                                   f"and {required} recorded no step on the first "
+                                   f"{seen[0]} {req['profile']} requests")
+                    with (state.dir / NOT_FIRED_LOG).open("a", encoding="utf-8") as fh:
+                        fh.write(json.dumps({
+                            "config_arm": config, "profile": req["profile"],
+                            "group": required, "requests": seen[0],
+                            "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + chr(10))
+
+    n_workers = max(1, workers if workers is not None else ep["workers"])
+    for pass_no in range(1, max(1, passes) + 1):
+        with ThreadPoolExecutor(max_workers=n_workers) as pool:
+            list(pool.map(lambda s: one_session(s, pass_no), sessions))
+        done = sum(1 for k in state.calls if k[0] == "B" and k[1] == config and k[2] == pass_no)
+        print(f"  {config} pass {pass_no}: {done} proxy calls recorded, "
+              f"spend so far ${state.spent:.4f}")
+        if state.capped or state.abort or capped["arm"]:
+            break
+    return {"arm_capped": capped["arm"]}
+
+
+def record_usage(run_dir: Path, env: dict, httpx, usage_before, state: _Run, config: str):
+    """Append what the gateway's usage counter moved by against what the harness added up."""
+    if usage_before is None:
+        return
+    usage_after = settled_usage(env, httpx)
+    if usage_after is None:
+        return
+    with (run_dir / "openrouter_usage.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                             "config_arm": config,
+                             "gateway_usage_delta_usd": round(usage_after - usage_before, 6),
+                             "harness_cost_usd": round(state.spent_this_run, 6),
+                             "harness_cost_cache_aware_usd":
+                                 round(state.spent_cache_aware_this_run, 6)}) + chr(10))
+
+
 def run(args, prices: dict, env: dict) -> int:
     import run_ab as ab
 
@@ -978,143 +1169,24 @@ def run(args, prices: dict, env: dict) -> int:
     config = args.config_arm.strip() or DEFAULT_CONFIG_ARM
 
     if not args.report_only:
-        if not args.api_key:
-            return ab._fail("set --api-key (or PROXY_API_KEY) to your proxy key (tok-...)")
-        provider = ab.resolve_providers(args.providers)[0]
-        if provider not in ab.PROVIDER_MODELS:
-            return ab._fail(f"unknown provider {provider!r}")
-        if not ab.detect_providers(env)[provider]["configured"]:
-            return ab._fail(f"provider {provider!r} has no direct-arm credentials")
-        ab.apply_litellm_env(provider, env)
-        spec = ab.PROVIDER_MODELS[provider]
-        direct_model = env.get("AB_TRAJ_DIRECT_MODEL") or ab.direct_litellm_model(spec, env)
-        proxy_model = env.get("AB_TRAJ_PROXY_MODEL") or spec["model"]
-        price_model = env.get("AB_TRAJ_PROXY_MODEL") or spec["model"]
-        # Both arms are priced as one model, so an override must name the same model on
-        # both sides (a gateway prefix may differ).
-        d_over, p_over = env.get("AB_TRAJ_DIRECT_MODEL"), env.get("AB_TRAJ_PROXY_MODEL")
-        if (d_over or p_over) and (d_over or direct_model).rsplit("/", 1)[-1] != \
-                price_model.rsplit("/", 1)[-1]:
-            return ab._fail("AB_TRAJ_DIRECT_MODEL and AB_TRAJ_PROXY_MODEL must name the same "
-                            "model: the two arms are compared and priced as one")
-        direct_base = spec.get("api_base")
-        direct_key = ((env.get(spec["key_env"]) or env.get(f"LLM_KEY_{provider.upper()}"))
-                      if direct_base else None)
-        if not ab.wait_for_health(args.proxy_url.rstrip("/") + "/health", time.time() + 180.0):
-            return ab._fail("nothing answered the proxy's /health; nothing was measured")
-        judge_model = os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini")
-        if os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_KEY_OPENAI"):
-            try:
-                ab.price(judge_model, 0, 0, prices)
-            except KeyError as exc:
-                return ab._fail(f"judge model: {exc.args[0]} An unpriced judge would never "
-                                "count toward the spend cap")
+        ep = prepare_endpoints(args, prices, env)
+        if isinstance(ep, int):
+            return ep
         usage_before = openrouter_usage(env, ab.httpx)
-        required = REQUIRED_GROUPS.get(config)
-        x_controls = {"x_no_cache": True, "x_jit_retrieval": False}
-
-        def direct_arm(req: dict, rep: int) -> None:
-            label, tools, mt = req["label"], req["tools"], req["max_tokens"]
-            if state.have(("A", rep, label)) or state.have(("X", label)) or not state.may_spend():
-                return
-            try:
-                a, secs = _retry(lambda: ab.call_direct(
-                    direct_model, req["messages"], mt, tools=tools or None,
-                    api_base=direct_base, api_key=direct_key))
-            except Exception as exc:  # noqa: BLE001 — recorded; fails the run
-                if rep == 0 and too_large_for_provider(exc):
-                    # Not a failure of the run: this request cannot be sent without the
-                    # proxy at all, so there is nothing to compare. Left out of both
-                    # arms, recorded, and counted in the results.
-                    state.record({"arm": "X", "label": label, "profile": req["profile"],
-                                  "model": direct_model,
-                                  "session": req["session"], "cost": 0.0,
-                                  "reason": f"direct provider: {exc}"[:300]})
-                    return
-                state.error(label, f"A{rep}", exc)
-                return
-            cost = ab.price(price_model, a["prompt_tokens"], a["completion_tokens"], prices)
-            state.record({"arm": "A", "rep": rep, "label": label,
-                          "profile": req["profile"], "session": req["session"],
-                          "model": direct_model, "cost": cost, "elapsed_s": secs,
-                          "cost_cache_aware": ab.price_cache_aware(
-                              price_model, a["prompt_tokens"],
-                              a.get("cache_read_tokens"), a["completion_tokens"], prices),
-                          **_slim(a)})
-
-        def one_session(session: dict, pass_no: int) -> None:
-            # Both arms hit the same provider cache, so whichever goes second can read what
-            # the first one wrote. Half the sessions (seeded) run the proxy arm first, so
-            # neither arm is systematically handed the other's cache writes.
-            proxy_first = in_sample(session["session_id"], 0.5, "order")
-            for req in requests_of(session):
-                label, tools, mt = req["label"], req["tools"], req["max_tokens"]
-                if pass_no == 1 and not proxy_first:
-                    direct_arm(req, 0)
-                key = ("B", config, pass_no, label)
-                if state.have(key) or state.have(("X", label)) or not state.may_spend():
-                    b = None
-                else:
-                    try:
-                        b, secs = _retry(lambda: ab.call_proxy(
-                            args.proxy_url, args.api_key, proxy_model, req["messages"], mt,
-                            x_controls, args.tenant or None, args.timeout, tools=tools or None))
-                    except Exception as exc:  # noqa: BLE001
-                        state.error(label, f"B{pass_no}", exc)
-                        b = None
-                if b is not None:
-                    cost, cost_ca = ab.proxy_arm_cost(b, prices)
-                    state.record({"arm": "B", "config": config, "pass": pass_no, "label": label,
-                                  "profile": req["profile"], "session": req["session"],
-                                  "cost": cost, "cost_cache_aware": cost_ca,
-                                  "elapsed_s": secs, **_slim(b)})
-                if pass_no == 1:
-                    if proxy_first:
-                        direct_arm(req, 0)
-                    if in_sample(label, noise_fraction, "noise"):
-                        direct_arm(req, 1)
-                if b is None:
-                    continue
-                if required:
-                    with state.lock:
-                        seen = state.fire.setdefault(req["profile"], [0, 0])
-                        seen[0] += 1
-                        seen[1] += required in (b.get("groups_fired") or ())
-                        if seen[0] >= FIRE_CHECK_AFTER and not seen[1] and state.abort is None:
-                            state.abort = (f"config arm {config!r} exists to measure {required}, "
-                                           f"and {required} recorded no step on the first "
-                                           f"{seen[0]} {req['profile']} requests")
-                            with (run_dir / NOT_FIRED_LOG).open("a", encoding="utf-8") as fh:
-                                fh.write(json.dumps({
-                                    "config_arm": config, "profile": req["profile"],
-                                    "group": required, "requests": seen[0],
-                                    "at": time.strftime("%Y-%m-%dT%H:%M:%S")}) + chr(10))
-
         n_req = sum(len(s["checkpoints"]) for s in sessions)
         print(f"\n[trajectories] {len(sessions)} sessions, {n_req} requests per pass, "
-              f"config arm {config!r}, {args.passes} proxy pass(es), model {proxy_model}")
+              f"config arm {config!r}, {args.passes} proxy pass(es), model {ep['proxy_model']}")
         print(f"  run log: {state.log_path}  (already holds {len(state.calls)} calls, "
               f"${state.spent:.4f} of the ${args.max_spend:.2f} cap)")
-        for pass_no in range(1, max(1, args.passes) + 1):
-            with ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-                list(pool.map(lambda s: one_session(s, pass_no), sessions))
-            done = sum(1 for k in state.calls if k[0] == "B" and k[1] == config and k[2] == pass_no)
-            print(f"  pass {pass_no}: {done} proxy calls recorded, spend so far ${state.spent:.4f}")
-            if state.capped or state.abort:
-                break
-
+        run_arm(state, sessions, ep, config, passes=args.passes,
+                tenant_for=lambda _p: args.tenant or None,
+                x_controls={"x_no_cache": True, "x_jit_retrieval": False},
+                noise_share=lambda _p: noise_fraction,
+                required=REQUIRED_GROUPS.get(config))
         run_judges(state, sessions, config, prices, ab.httpx,
                    os.environ.get("QUALITY_JUDGE_MODEL", "gpt-4o-mini"),
                    want_action_judge=bool(args.judge))
-        usage_after = settled_usage(env, ab.httpx) if usage_before is not None else None
-        if usage_before is not None and usage_after is not None:
-            with (run_dir / "openrouter_usage.jsonl").open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                                     "config_arm": config,
-                                     "gateway_usage_delta_usd": round(usage_after - usage_before, 6),
-                                     "harness_cost_usd": round(state.spent_this_run, 6),
-                                     "harness_cost_cache_aware_usd":
-                                         round(state.spent_cache_aware_this_run, 6)}) + chr(10))
+        record_usage(run_dir, env, ab.httpx, usage_before, state, config)
 
     # An error on a left-out request does not make the run incomplete, but it is not
     # thrown away: a proxy-side failure there is still worth seeing.
@@ -1199,7 +1271,7 @@ def run(args, prices: dict, env: dict) -> int:
 
 
 def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, model: str,
-               want_action_judge: bool) -> None:
+               want_action_judge: bool, spend_ok=None) -> None:
     """The verdicts the quality check needs (gold answers; steps the rule cannot compare),
     and, when asked, a 1-5 score on a seeded sample of next steps as a second signal."""
     api_key = os.environ.get("OPENAI_API_KEY") or os.environ.get("LLM_KEY_OPENAI", "")
@@ -1217,7 +1289,7 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
                         if k[0] == "A" and k[2] == label]
                 arms += [(f"B:{k[1]}:{k[2]}", c) for k, c in state.calls.items()
                          if k[0] == "B" and k[1] == config and k[3] == label]
-            gold = req["profile"] in GOLD_ANSWER_PROFILES
+            gold = is_gold(req["profile"])
             sampled = (want_action_judge and not gold
                        and in_sample(label, JUDGE_FRACTION, "judge"))
             direct = dict(arms).get("A:0")
@@ -1255,7 +1327,7 @@ def run_judges(state: _Run, sessions: list, config: str, prices: dict, httpx, mo
 
     def _one(job):
         kind, which, label, system, user = job
-        if not state.may_spend():
+        if not (spend_ok or state.may_spend)():
             return
         parsed, pt, ct = _judge_call(system, user, model, api_key, base, httpx)
         rec = {"arm": "J", "kind": kind, "which": which, "label": label, "model": model,

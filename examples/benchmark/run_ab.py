@@ -1206,7 +1206,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=["cold", "replay", "both"], default="both")
     ap.add_argument("--workload",
                     choices=["standard", "cache", "agentic", "provider-cache", "full",
-                             "trajectories"],
+                             "trajectories", "steps"],
                     default="standard",
                     help="'standard' = cold+replay on the neutral mix (<$1); 'cache' = disclosed "
                          "warm-cache burst (~90%%); 'agentic' = multi-turn tool-loop episodes; "
@@ -1217,7 +1217,17 @@ def main() -> int:
                          "'full' = ALL levers + the illustrative production-mix blend (costs more); "
                          "'trajectories' = recorded agent sessions replayed step by step "
                          "(build_trajectory_dataset.py first) — its own ranked rows, never "
-                         "part of `full` or the blend")
+                         "part of `full` or the blend; "
+                         "'steps' = the recorded sessions per proxy step and blended, one tenant "
+                         "per arm (pin_config.py --profile steps first; see step_workload.py)")
+    ap.add_argument("--stage", default="final", choices=["quick", "calibrate", "final"],
+                    help="steps: 'quick' = two sessions per scenario, every arm; 'calibrate' = "
+                         "the calibration sets, to choose the recommended settings; 'final' = "
+                         "the published set")
+    ap.add_argument("--dry-run-cost", action="store_true",
+                    help="steps: print the bill per arm and exit; nothing is sent")
+    ap.add_argument("--config-file", default="",
+                    help="steps: the proxy's pinned config (default config/config.yaml)")
     ap.add_argument("--scenarios", default="",
                     help="trajectories: comma list of scenario profiles to run (default: all built)")
     ap.add_argument("--dataset-file", default="",
@@ -1280,7 +1290,7 @@ def main() -> int:
     if httpx is None:
         return _fail("httpx is required — pip install httpx")
     # --report-only re-reads a run log and calls nothing, so it needs no key.
-    if not args.api_key and not args.report_only:
+    if not args.api_key and not args.report_only and not args.dry_run_cost:
         return _fail("set --api-key (or PROXY_API_KEY) to your proxy key (tok-...)")
     if not DATASET.exists() or not SCHEDULE.exists():
         return _fail("dataset artifacts missing — run build_public_dataset.py first")
@@ -1290,6 +1300,9 @@ def main() -> int:
     if args.workload == "trajectories":
         import trajectory_workload      # noqa: E402 — only this workload needs it
         return trajectory_workload.run(args, prices, env)
+    if args.workload == "steps":
+        import step_workload            # noqa: E402 — only this workload needs it
+        return step_workload.run(args, prices, env)
     detected = detect_providers(env)
 
     if args.providers == "all":

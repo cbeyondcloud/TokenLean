@@ -63,13 +63,18 @@ PROFILES = {
     "no-compression": {"G1_compression": False},
     **{f"history-{n}": {"G10_memory": {"compact_pct": n}} for n in (25, 50, 75, 100)},
 }
+# `run_ab.py --workload steps`: the base config stays the default install, and every arm of
+# the per-step benchmark is a tenant with its own `tenants.<id>.groups` overlay
+# (examples/benchmark/step_arms.py), so one running proxy serves every arm.
+STEPS_PROFILE = "steps"
 
 
 def build(template: dict, operator: dict | None, providers: str = "openai",
           profile: str = "") -> tuple[dict, list[str]]:
     """Return (pinned_config, notes). Pure - no I/O - so it can be unit-tested directly."""
-    if profile and profile not in PROFILES:
-        raise ValueError(f"unknown profile {profile!r}; known: {', '.join(PROFILES)}")
+    if profile and profile not in PROFILES and profile != STEPS_PROFILE:
+        raise ValueError(f"unknown profile {profile!r}; known: "
+                         f"{', '.join([*PROFILES, STEPS_PROFILE])}")
     c = template
     notes: list[str] = []
     groups = c.setdefault('groups', {})
@@ -153,6 +158,17 @@ def build(template: dict, operator: dict | None, providers: str = "openai",
             carried.append(f"{key}={op_g18[key]!r}")
     if carried:
         notes.append("observability kept from your config: " + ", ".join(carried))
+    if profile == STEPS_PROFILE:
+        import step_arms
+        # The adaptive-bypass rules file is learned local state (untracked); a rule in it
+        # would skip a step for some requests in the default arm. Point at a file that does
+        # not exist, which the step reads as "no rules". Not a tuning knob.
+        _block('G24_adaptive_bypass')['rules_file'] = 'config/benchmark-no-adaptive-bypass-rules.yaml'
+        assert groups['G24_adaptive_bypass']['rules_file'] == step_arms.NO_BYPASS_RULES_FILE
+        c['tenants'] = step_arms.tenants_block()
+        notes.append(f"profile steps: {len(c['tenants'])} arm tenants written under tenants:; "
+                     "the base config is the benchmark's default install")
+        notes.append("profile steps: adaptive-bypass rules file pointed away from local state")
     for group, change in PROFILES.get(profile, {}).items():
         values = change if isinstance(change, dict) else {"enabled": change}
         _block(group).update(values)
@@ -171,8 +187,9 @@ def main() -> int:
                          "carry-over. Omit on a first run with no config.")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--providers", default=os.environ.get("AB_PROVIDERS", "openai"))
-    ap.add_argument("--profile", default="", choices=["", *PROFILES],
-                    help="an opt-in or control arm for --workload trajectories (see PROFILES)")
+    ap.add_argument("--profile", default="", choices=["", *PROFILES, STEPS_PROFILE],
+                    help="an opt-in or control arm for --workload trajectories (see PROFILES), "
+                         "or 'steps' for every arm of --workload steps")
     args = ap.parse_args()
 
     template = yaml.safe_load(Path(args.template).read_text(encoding="utf-8")) or {}

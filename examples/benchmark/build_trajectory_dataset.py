@@ -148,6 +148,38 @@ def build_set(cache: Path, which: str) -> list:
     return out
 
 
+# Calibration sets for the per-step benchmark's tool-agent scenarios (`step_workload.py`):
+# the sessions that come next in each source's seeded order after the published ones. Kept
+# apart from CALIBRATION_SIZES, so the history-compaction sets, the published set and their
+# hashes are unchanged, and written to a file of their own.
+STEP_CALIBRATION_SIZES = {"traj_support": 10, "traj_mcp_task_tools": 10, "traj_mcp_all_tools": 10}
+STEP_CALIBRATION_OUT = OUT.parent / "step_calibration_extra.jsonl"
+
+
+def build_step_calibration(cache: Path) -> list:
+    """The next sessions after the published ones, checked to be disjoint from them."""
+    extra = STEP_CALIBRATION_SIZES
+    support = build_taubench(cache, SCENARIOS["traj_support"][1] + extra["traj_support"])
+    own, wide = build_toucan(cache, SCENARIOS["traj_mcp_task_tools"][1]
+                             + max(extra["traj_mcp_task_tools"], extra["traj_mcp_all_tools"]))
+    published = json.loads(MANIFEST.read_text(encoding="utf-8"))["scenarios"]
+    out = []
+    for profile, sessions in (("traj_support", support), ("traj_mcp_task_tools", own),
+                              ("traj_mcp_all_tools", wide)):
+        pub = {s["session_id"] for s in published[profile]["selected"]}
+        ids = [s["session_id"] for s in sessions]
+        if not pub <= set(ids):
+            raise RuntimeError(f"{profile}: the seeded order no longer contains the published "
+                               "sessions, so the new set cannot be shown to be disjoint")
+        new = [s for s in sessions if s["session_id"] not in pub][:extra[profile]]
+        if len(new) < extra[profile]:
+            raise RuntimeError(f"{profile}: only {len(new)} sessions past the published ones")
+        out += new
+    order = list(SCENARIOS)
+    out.sort(key=lambda s: (order.index(s["profile"]), s["session_id"]))
+    return out
+
+
 # The most tool definitions one request may carry on the model this is run with (OpenAI
 # rejects more than 128), so it is the largest catalogue a direct call can send at all.
 MCP_CATALOGUE_SIZE = 128
@@ -700,7 +732,24 @@ def main() -> int:
     ap.add_argument("--set", default="published", choices=SETS, dest="which",
                     help="'calibration' or 'heldout' write the samples used to choose the "
                          "history-compaction default, to temp/trajectory_<set>.jsonl")
+    ap.add_argument("--step-calibration", action="store_true",
+                    help="write the per-step benchmark's tool-agent calibration sessions to "
+                         "temp/step_calibration_extra.jsonl (set HF_HUB_OFFLINE=1 to use the "
+                         "download cache only)")
     args = ap.parse_args()
+    if args.step_calibration:
+        cache = Path(args.cache_dir)
+        sessions = build_step_calibration(cache)
+        blob = serialise(sessions)
+        STEP_CALIBRATION_OUT.parent.mkdir(parents=True, exist_ok=True)
+        STEP_CALIBRATION_OUT.write_bytes(blob)
+        per = {}
+        for s in sessions:
+            per[s["profile"]] = per.get(s["profile"], 0) + 1
+        print(f"wrote temp/{STEP_CALIBRATION_OUT.name}: {per}, requests "
+              f"{sum(len(s['checkpoints']) for s in sessions)}, sha256 "
+              f"{hashlib.sha256(blob).hexdigest()}")
+        return 0
     if args.which != "published":
         cache = Path(args.cache_dir)
         cache.mkdir(parents=True, exist_ok=True)
