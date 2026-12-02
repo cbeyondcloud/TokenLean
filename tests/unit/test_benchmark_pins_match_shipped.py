@@ -37,6 +37,11 @@ DELIBERATE: dict[tuple[str, str], str] = {
         "container-network address for the compose stack the benchmark starts; the template "
         "carries the deployment-neutral value. Not a tuning knob."
     ),
+    ("G24_adaptive_bypass", "rules_file"): (
+        "per-step profile only: the shipped path holds rules learned from local traffic "
+        "(an untracked file), so a measured arm would depend on whoever ran it. Pointing at a "
+        "file that does not exist gives the shipped behaviour with no learned rules."
+    ),
 }
 
 _UPDATE = re.compile(r"_block\(\s*'([A-Za-z0-9_]+)'\s*\)\.update\(\s*\{(.*?)\}\s*\)", re.S)

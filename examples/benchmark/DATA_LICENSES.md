@@ -45,6 +45,11 @@ System prompts, tool definitions, tool results and conversations are the dataset
 Attribution: *SWE-rebench* (Nebius); *SWE-smith* and *SWE-agent* (Yang et al., Princeton/Stanford);
 *tau-bench* (Yao et al., Sierra); *Toucan* (Xu et al.); *LongMemEval* (Wu et al., 2024).
 
+**Calibration sets** (`--set calibration`, `--set heldout`, `--step-calibration`) come from the same
+sources, revisions and licences as the rows above: the sessions that follow the published ones in each
+source's seeded order, so none is in the published set. `--step-calibration` covers `traj_support`
+and both MCP rows (10 sessions each) for the per-step benchmark's recommended settings.
+
 **Looked at and left out**, so the gap is on the record: `ScaleAI/MCP-Atlas` (CC BY 4.0, but it
 publishes no tool definitions, so the request an agent sends cannot be rebuilt); tau2-bench result
 files (no tool definitions either); ITBench-Trajectories (non-commercial); BrowseComp-Plus

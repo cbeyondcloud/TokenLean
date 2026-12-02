@@ -23,6 +23,17 @@ date changes.
 
 ## 2026-12-02
 
+### The public benchmark now measures savings per step, and blended, on one running proxy — Enhancement (OSS)
+`run_ab.py --workload steps` (launcher flags `--steps`, `--quick`, `--calibrate`) replays the recorded agent
+sessions once direct to the provider and once per arm. Each arm is a tenant of the same proxy: a control with
+every step off (its billed tokens must equal the direct arm's), one tenant per step, the default install, and
+the recommended settings, chosen on calibration sets disjoint from the published one. Every step G00-G32 is
+listed, with its figure or the reason it has none; quality is held / not held / inconclusive per scenario, and
+a not-held scenario counts no saving in the blend. Each stage runs in a folder named by its manifest, so a free
+run is never resumed into a paid one. No figures are published yet.
+- **OSS:** the harness, `step_arms.py`, `step_workload.py`, `pin_config.py --profile steps`, and the
+  tool-agent calibration sets (`build_trajectory_dataset.py --step-calibration`).
+
 ### A prompt over the model's window now returns the provider's 400, not a 502 — Bug fix
 When the provider refused a request as the caller's own fault, most often a prompt longer than the
 model's window (now common, because long chats are sent whole), the proxy answered `502 Bad Gateway`

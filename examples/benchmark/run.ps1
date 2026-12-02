@@ -35,12 +35,18 @@ function Die($m)  { Write-Host "[benchmark] ERROR: $m" -ForegroundColor Red; exi
 #         provider-billed tokens) instead of the single-arm counterfactual.
 $rebuild = $false; $keepCache = $false; $runAb = $false; $pinConfig = $true; $restoreOnly = $false
 $passArgs = @()
+# --steps: savings per proxy step and blended (run_ab.py --workload steps), one tenant per arm.
+# --quick = two sessions per scenario; --calibrate = the calibration stage.
+$pinProfile = ""; $stepArgs = @()
 foreach ($a in $args) {
     if     ($a -eq "--rebuild")       { $rebuild = $true }
     elseif ($a -eq "--keep-cache")    { $keepCache = $true }
     elseif ($a -eq "--ab")            { $runAb = $true }
     elseif ($a -eq "--no-pin-config") { $pinConfig = $false }
     elseif ($a -eq "--restore")       { $restoreOnly = $true }
+    elseif ($a -eq "--steps")         { $runAb = $true; $pinProfile = "steps" }
+    elseif ($a -eq "--quick")         { $runAb = $true; $pinProfile = "steps"; $stepArgs += @("--stage", "quick") }
+    elseif ($a -eq "--calibrate")     { $runAb = $true; $pinProfile = "steps"; $stepArgs += @("--stage", "calibrate") }
     else   { $passArgs += $a }
 }
 
@@ -181,7 +187,8 @@ try {
         }
         Info "pinning benchmark config (enabling G01/G05/G06/G08/G19/G22; disabling G28 CCR)..."
         $pinned = $true   # before the write: a half-written pin must still be restored
-        python examples/benchmark/pin_config.py --operator-config $origBackup --providers $abProviders
+        $profileArgs = @(); if ($pinProfile) { $profileArgs = @("--profile", $pinProfile) }
+        python examples/benchmark/pin_config.py --operator-config $origBackup --providers $abProviders @profileArgs
         if ($LASTEXITCODE -ne 0) { Die "failed to generate pinned benchmark config." }
     }
 
@@ -272,7 +279,8 @@ try {
         # Mirror the proxy's LLM_KEY_OPENAI to OPENAI_API_KEY so arm A can authenticate.
         if (-not $env:OPENAI_API_KEY) { $env:OPENAI_API_KEY = $openai }
         Info "running A/B benchmark (proxy vs direct)..."
-        python examples/benchmark/run_ab.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @passArgs
+        if ($pinProfile) { $stepArgs = @("--workload", "steps") + $stepArgs }
+        python examples/benchmark/run_ab.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @stepArgs @passArgs
     } else {
         Info "running benchmark..."
         python examples/benchmark/run_benchmark.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @passArgs

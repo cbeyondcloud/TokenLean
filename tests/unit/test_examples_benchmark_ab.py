@@ -486,8 +486,10 @@ def test_workload_full_wiring():
     choices = re.search(r'choices=\[([^\]]*)\],\s*\n\s*default="standard"', src)
     assert choices, "the --workload choices list moved; this guard needs updating"
     offered = set(re.findall(r'"([^"]+)"', choices.group(1)))
-    # `trajectories` (recorded agent sessions) is its own workload and is NOT part of `full`.
-    assert offered == {"standard", "cache", "agentic", "provider-cache", "full", "trajectories"}
+    # `trajectories` (recorded agent sessions) is its own workload and is NOT part of `full`;
+    # nor is `steps` (the same sessions per proxy step, step_workload.py).
+    assert offered == {"standard", "cache", "agentic", "provider-cache", "full", "trajectories",
+                       "steps"}
     assert 'args.workload == "full"' in src and "render_blend(" in src
     assert "ILLUSTRATIVE" in src and "--weights" in src
 

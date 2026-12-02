@@ -44,7 +44,10 @@
     "grok-3-mini":                 {"input_per_1m": 0.30,  "output_per_1m": 0.50,  "provider": "xai"},
     "command-r-08-2024":           {"input_per_1m": 0.15,  "output_per_1m": 0.60,  "provider": "cohere"},
     "command-r-plus-08-2024":      {"input_per_1m": 2.50,  "output_per_1m": 10.00, "provider": "cohere"},
-    "ling-3.0-flash-free":         {"input_per_1m": 0.00,  "output_per_1m": 0.00,  "provider": "opencode"}
+    "ling-3.0-flash-free":         {"input_per_1m": 0.00,  "output_per_1m": 0.00,  "provider": "opencode"},
+    "nemotron-3.5-lightning:free": {"input_per_1m": 0.00,  "output_per_1m": 0.00,  "provider": "openrouter"},
+    "nemotron-3.5-super-vl:free":  {"input_per_1m": 0.00,  "output_per_1m": 0.00,  "provider": "openrouter"},
+    "deepseek-v4.1-flash-1017":    {"input_per_1m": 0.02,  "output_per_1m": 0.20,  "cached_input_per_1m": 0.001, "provider": "openrouter", "priced_on": "2026-12-02"}
   },
   "_deprecations_note": "Retired/deprecated first-party ids as of the as_of date. Prices in models{} for these are LAST-PUBLISHED HISTORICAL rates, not currently-servable first-party prices — verify against the listed replacement before using for a live scorecard.",
   "deprecations": {

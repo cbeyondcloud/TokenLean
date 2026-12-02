@@ -36,7 +36,11 @@ die()  { printf '\033[31m[benchmark] ERROR:\033[0m %s\n' "$1" >&2; exit 1; }
 #   --ab  run the true A/B harness (run_ab.py: proxy vs direct-to-provider on
 #         provider-billed tokens) instead of the single-arm counterfactual.
 #   --restore  put back a config left pinned by a run that was killed, then exit.
+#   --steps    savings per proxy step and blended (run_ab.py --workload steps): pins one
+#              tenant per arm. --quick = two sessions per scenario; --calibrate = the
+#              calibration stage. Add --dry-run-cost to print the bill and send nothing.
 REBUILD=0; KEEP_CACHE=0; PIN_CONFIG=1; RUN_AB=0; RESTORE_ONLY=0; ARGS=()
+PIN_PROFILE=""; STEP_ARGS=()
 for a in "$@"; do
   case "$a" in
     --rebuild)        REBUILD=1 ;;
@@ -44,6 +48,9 @@ for a in "$@"; do
     --no-pin-config)  PIN_CONFIG=0 ;;
     --ab)             RUN_AB=1 ;;
     --restore)        RESTORE_ONLY=1 ;;
+    --steps)          RUN_AB=1; PIN_PROFILE=steps ;;
+    --quick)          RUN_AB=1; PIN_PROFILE=steps; STEP_ARGS+=(--stage quick) ;;
+    --calibrate)      RUN_AB=1; PIN_PROFILE=steps; STEP_ARGS+=(--stage calibrate) ;;
     *)                ARGS+=("$a") ;;
   esac
 done
@@ -200,6 +207,7 @@ if [ "$PIN_CONFIG" = 1 ]; then
   info "pinning benchmark config (enabling G01/G05/G06/G08/G19/G22; disabling G28 CCR)..."
   PINNED=1   # before the write: a half-written pin must still be restored on exit
   python examples/benchmark/pin_config.py --operator-config "$ORIG_BACKUP" --providers "$AB_PROVIDERS" \
+    ${PIN_PROFILE:+--profile "$PIN_PROFILE"} \
     || die "failed to generate pinned benchmark config."
 fi
 
@@ -309,7 +317,11 @@ fi
 # The exit status is captured explicitly and handed to the EXIT trap, which restores the
 # config and then exits with it - a failed or incomplete run must never read as success.
 rc=0
+if [ -n "$PIN_PROFILE" ]; then
+  STEP_ARGS=(--workload steps ${STEP_ARGS[@]+"${STEP_ARGS[@]}"})
+fi
 "${RUNNER[@]}" --api-key "$key" --tenant "$BENCH_TENANT" \
-  --sidecar-url "http://localhost:8080/compress" ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+  --sidecar-url "http://localhost:8080/compress" ${STEP_ARGS[@]+"${STEP_ARGS[@]}"} \
+  ${ARGS[@]+"${ARGS[@]}"} || rc=$?
 [ "$rc" = 0 ] || info "run finished with exit status $rc (see the runner's output above)"
 exit "$rc"
