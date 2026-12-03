@@ -148,6 +148,10 @@ def test_the_steps_pin_adds_tenants_and_leaves_the_default_install_alone():
     assert steps.pop("tenants") == sa.tenants_block()
     assert steps["groups"]["G24_adaptive_bypass"].pop("rules_file") == sa.NO_BYPASS_RULES_FILE
     base["groups"]["G24_adaptive_bypass"].pop("rules_file")
+    # Routing keeps the shipped per-provider ladders, so a gateway model is never rerouted to
+    # an OpenAI model in the defaults arm (2026-12-03 final run: 99 requests were).
+    assert steps["groups"]["G6_routing"].pop("tiers_by_provider") ==         TEMPLATE["groups"]["G6_routing"]["tiers_by_provider"]
+    assert "tiers_by_provider" not in base["groups"]["G6_routing"]
     assert steps == base
     assert any("arm tenants" in n for n in notes)
     assert not (REPO / sa.NO_BYPASS_RULES_FILE).exists()
