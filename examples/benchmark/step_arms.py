@@ -184,10 +184,20 @@ CANDIDATES = {
     "g10-50": {"G10_memory": {"compact_pct": 50}},
     "g01u": {"G1_compression": {"compress_user_messages": True}},
 }
-CLASS_CANDIDATES = {"chat": ("g10-25", "g10-50", "g01u"), "agent": ("g01u",)}
+# User-message compression is not a long-chat candidate: on a 100K-token chat it took a median
+# 823 s per request through the proxy against 12 s direct (calibration, 2026-12-02), so it
+# could not be recommended to anyone whatever its quality. It stays a candidate for agents.
+CLASS_CANDIDATES = {"chat": ("g10-25", "g10-50"), "agent": ("g01u",)}
 
-# FROZEN before the final run (tracker row 20). {class: [candidate, ...]}; None until then.
-RECOMMENDED: dict | None = None
+# FROZEN before the final run. {class: [candidate, ...]}; None until calibration has run.
+# Calibration 2026-12-02 (deepseek-v4.1-flash via OpenRouter; run calibrate-1e74c56cb46b):
+# no candidate held quality. History compaction at 25% on long chat: 5 requests failed only
+# through the proxy against 0, p=0.06; at 50%: 9 against 0, p=0.004. User-message
+# compression for agents: tool agents 8 against 0, p=0.008. So the recommended settings
+# are the default install for both classes, and the final run has no recommended arm.
+RECOMMENDED: dict | None = {"chat": [], "agent": []}
+RECOMMENDED_NOTE = ("No candidate setting held quality in calibration, so the recommended "
+                    "settings are the default install.")
 
 
 def combos(cls: str) -> list:
@@ -196,8 +206,10 @@ def combos(cls: str) -> list:
     names = CLASS_CANDIDATES[cls]
     history = [n for n in names if n.startswith("g10-")]
     rest = [n for n in names if not n.startswith("g10-")]
-    if not rest or not history:
-        return [] if len(names) < 2 else [tuple(names)]
+    if not history:
+        return [tuple(rest)] if len(rest) > 1 else []
+    if not rest:
+        return []                  # history shares are alternatives, never combined
     return [tuple([h] + rest) for h in history]
 
 
@@ -260,7 +272,8 @@ CACHE_SWITCHES = (("x_cache_semantic", False), ("x_jit_retrieval", False))
 
 
 def _recommended_arms(recommended: dict | None) -> list:
-    if not recommended:
+    """No arm when no class recommends anything: it would replay the default install."""
+    if not recommended or not any(recommended.values()):
         return []
     tenants = tuple((p, tenant_id(f"rec-{scenario_class(p)}")) for p in PUBLISHED_SCENARIOS)
     arms = [Arm("recommended", "recommended", tenants=tenants,

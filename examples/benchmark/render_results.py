@@ -433,6 +433,8 @@ def render_steps(rep: dict) -> str:
         L.append(f"| {col} | {fig} | {b['scenarios']} ({shares}) | {q['verdict']}: proxy alone "
                  f"failed {q['proxy_only_failed']}, second direct answer alone "
                  f"{q['direct_only_failed']}, {q['pairs']} pairs |")
+    if meta.get("recommended_note") and not any(a["kind"] == "recommended" for a in rep.get("arms") or []):
+        L += ["", f"Recommended settings: {meta['recommended_note']}"]
     L += ["", "## Per step", "",
           "| Step | Out of the box | Recommended settings | Does not act here | Note |",
           "|---|---|---|---|---|"]

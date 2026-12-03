@@ -125,7 +125,13 @@ def build(template: dict, operator: dict | None, providers: str = "openai",
     # guaranteed present in prices.json), so drop the template's per-provider ladders - their
     # declared models aren't necessarily priced in the benchmark's prices.json and would crash
     # arm-B pricing on an escalation. Production keeps tiers_by_provider; the harness doesn't.
-    _block('G6_routing').pop('tiers_by_provider', None)
+    # The per-step profile keeps them: its defaults arm must route as a default install does,
+    # and without the per-provider ladders a request for a model outside the flat OpenAI tiers
+    # (any gateway model) is rerouted to an OpenAI model, which a default install never does
+    # (G06's never-cross-provider guarantee). Found 2026-12-03: the final run's defaults arm
+    # sent 99 requests to gpt-4o-mini instead of the model under test.
+    if profile != STEPS_PROFILE:
+        _block('G6_routing').pop('tiers_by_provider', None)
     if action == 'disable':
         _block('G6_routing')['enabled'] = False
         notes.append(f"G06 routing: DISABLED for mixed providers '{providers}' (pass-through - no misroute)")
