@@ -1,0 +1,169 @@
+tools:
+- name: send_email
+  description: send email
+  intents:
+  - email
+- name: draft_email
+  description: draft email
+  intents:
+  - email
+- name: list_inbox
+  description: list inbox
+  intents:
+  - email
+- name: forward_email
+  description: forward email
+  intents:
+  - email
+- name: archive_email
+  description: archive email
+  intents:
+  - email
+- name: reply_email
+  description: reply email
+  intents:
+  - email
+- name: create_event
+  description: create event
+  intents:
+  - calendar
+- name: list_events
+  description: list events
+  intents:
+  - calendar
+- name: cancel_event
+  description: cancel event
+  intents:
+  - calendar
+- name: find_free_slot
+  description: find free slot
+  intents:
+  - calendar
+- name: reschedule_event
+  description: reschedule event
+  intents:
+  - calendar
+- name: invite_attendee
+  description: invite attendee
+  intents:
+  - calendar
+- name: web_search
+  description: web search
+  intents:
+  - search
+- name: search_docs
+  description: search docs
+  intents:
+  - search
+- name: search_tickets
+  description: search tickets
+  intents:
+  - search
+- name: search_contacts
+  description: search contacts
+  intents:
+  - search
+- name: search_wiki
+  description: search wiki
+  intents:
+  - search
+- name: search_orders
+  description: search orders
+  intents:
+  - search
+- name: compute_tax
+  description: compute tax
+  intents:
+  - calculate
+- name: convert_currency
+  description: convert currency
+  intents:
+  - calculate
+- name: sum_column
+  description: sum column
+  intents:
+  - calculate
+- name: loan_payment
+  description: loan payment
+  intents:
+  - calculate
+- name: percent_change
+  description: percent change
+  intents:
+  - calculate
+- name: count_rows
+  description: count rows
+  intents:
+  - calculate
+- name: get_customer
+  description: get customer
+  intents:
+  - fetch_data
+- name: get_invoice
+  description: get invoice
+  intents:
+  - fetch_data
+- name: get_shipment
+  description: get shipment
+  intents:
+  - fetch_data
+- name: load_report
+  description: load report
+  intents:
+  - fetch_data
+- name: read_file
+  description: read file
+  intents:
+  - fetch_data
+- name: get_inventory
+  description: get inventory
+  intents:
+  - fetch_data
+- name: run_tests
+  description: run tests
+  intents:
+  - code
+- name: lint_code
+  description: lint code
+  intents:
+  - code
+- name: open_pull_request
+  description: open pull request
+  intents:
+  - code
+- name: debug_trace
+  description: debug trace
+  intents:
+  - code
+- name: build_project
+  description: build project
+  intents:
+  - code
+- name: format_code
+  description: format code
+  intents:
+  - code
+- name: create_document
+  description: create document
+  intents:
+  - write
+- name: generate_summary
+  description: generate summary
+  intents:
+  - write
+- name: compose_post
+  description: compose post
+  intents:
+  - write
+- name: write_note
+  description: write note
+  intents:
+  - write
+- name: draft_contract
+  description: draft contract
+  intents:
+  - write
+- name: create_slide
+  description: create slide
+  intents:
+  - write

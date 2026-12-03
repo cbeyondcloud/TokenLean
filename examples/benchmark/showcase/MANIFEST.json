@@ -1,0 +1,20 @@
+{
+  "files": {
+    "G01.jsonl": "e8ba6168c03e9c99a022f77f1379cb7e0832243ef88899c26028094b6c6a1691",
+    "G04.jsonl": "7eb52751009de25f9a398f7e2acac585fb4dc915ba649b9152d54a5a0515dc35",
+    "G05.jsonl": "0a3ae795b8acc7174728e26aa877c40c62e9c6902ffd3ff2484f1e7e9c5d5c87",
+    "G08.jsonl": "94c2b9fc55ff1c91ea8bae67b802505d3106f86f6911dc319d175dc44d2d0d40",
+    "G10.jsonl": "db7ad258dd632a2c064d320aba2a0e831233fad3cd0b3ce4e5a06adfe70c94d2",
+    "G13.jsonl": "ed9798a2c2567c5d42e32f8829e4f3a4f05b3cb6fcd2ebbe1b8b6967fc842aa8",
+    "G16.jsonl": "8485e99fb9a1bd1f554ff9788591baa3d1f39b2b898dccbb7d10ce0323e57a79",
+    "G19.jsonl": "49488c08ea5966cf2879b4464832b5c4e3532e5f4463dc5cd1e7d499bfa40eff",
+    "G22.jsonl": "0ad468383363744ebd5eac063659d2c6284b58ffb12f6f3e6ca66175e715286d",
+    "G26.jsonl": "05b166fe49590125b2a2f9cc84f44ed43a68598ccdcf58af9f0940aad0cdb78d",
+    "G28.jsonl": "53ba450897a95fa297bb48aedbe75007612f95445b4931a6dc83f04c2a98c7ee",
+    "tool-registry.yaml": "b5abd78e87ecd451bf0e843db5a677dedc914829f5c50b78e21c4b8ac460c6fc"
+  },
+  "items_per_step": 24,
+  "provenance": "written in-house for the step each file is named after",
+  "search_items": 8,
+  "seed": 20261203
+}

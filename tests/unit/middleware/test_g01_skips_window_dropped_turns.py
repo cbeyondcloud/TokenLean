@@ -126,7 +126,8 @@ class TestG01SkipsWhatTheWindowDrops:
         """Same messages to the model and the same text shown to the summariser."""
         shown = []
 
-        async def fake_summary(turns, model, ctx, max_turns=20, max_tokens=150, max_input_tokens=0):
+        async def fake_summary(turns, model, ctx, max_turns=20, max_tokens=150, max_input_tokens=0,
+                               empty_retry_max_tokens=0):
             shown.append([m["content"] for m in turns[:max_turns]])
             return "summary"
 
