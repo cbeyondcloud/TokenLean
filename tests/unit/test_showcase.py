@@ -349,3 +349,16 @@ def test_proxy_tool_results_survive_normalisation():
                                                        "result": {"text": "x"}}}])
     assert tc[0]["function"]["result"] == {"text": "x"}
     assert "result" not in ab._norm_tool_calls([{"id": "c", "function": {"name": "n"}}])[0]["function"]
+
+
+def test_frozen_settings_are_real_grid_labels_and_every_step_is_decided():
+    """The measure stage runs only settings chosen on the search split; a step with no
+    fact-safe saving setting is named with its reason instead of silently missing."""
+    assert set(sc.FROZEN) == set(sc.STEP_ORDER)
+    for step, label in sc.FROZEN.items():
+        if label is None:
+            assert sc.NO_SETTING.get(step)
+        else:
+            assert label in sc.SHOWCASES[step].grid, (step, label)
+    measured = dict(sc.arms_for("measure"))
+    assert set(measured) == {k for k, v in sc.FROZEN.items() if v}

@@ -30,7 +30,9 @@ a direct answer had, and ends by opening a self-contained `report.html`. Figures
 labelled so: never added together, and steps that only save once you configure them say what to set. Any
 `LLM_KEY_<PROVIDER>` in `.env` works; routing is off and summaries use the model under test, so no request
 goes to a model you did not choose. The data ships in the repo (`showcase/`, seeded, hash-checked): no
-download. The launchers also create their own admin key instead of stopping when a key file already exists.
+download. The launchers also create their own admin key instead of stopping when a key file already exists. The
+settings are frozen from a search on separate requests; history compaction and context reuse had no
+setting that saved tokens there and are listed with the reason.
 - **OSS:** `showcase.py`, `build_showcase.py`, `render_report.py`, `pin_config.py --profile showcase`,
   `examples/benchmark/requirements.txt`.
 
