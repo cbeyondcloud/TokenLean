@@ -6,7 +6,7 @@
     "G08.jsonl": "94c2b9fc55ff1c91ea8bae67b802505d3106f86f6911dc319d175dc44d2d0d40",
     "G10.jsonl": "db7ad258dd632a2c064d320aba2a0e831233fad3cd0b3ce4e5a06adfe70c94d2",
     "G13.jsonl": "ed9798a2c2567c5d42e32f8829e4f3a4f05b3cb6fcd2ebbe1b8b6967fc842aa8",
-    "G16.jsonl": "8485e99fb9a1bd1f554ff9788591baa3d1f39b2b898dccbb7d10ce0323e57a79",
+    "G16.jsonl": "4fabcb1885b54154e20cc8ac33f90a638e1d3db6a7246eaa49461320458a9389",
     "G19.jsonl": "49488c08ea5966cf2879b4464832b5c4e3532e5f4463dc5cd1e7d499bfa40eff",
     "G22.jsonl": "0ad468383363744ebd5eac063659d2c6284b58ffb12f6f3e6ca66175e715286d",
     "G26.jsonl": "05b166fe49590125b2a2f9cc84f44ed43a68598ccdcf58af9f0940aad0cdb78d",
@@ -16,5 +16,11 @@
   "items_per_step": 24,
   "provenance": "written in-house for the step each file is named after",
   "search_items": 8,
-  "seed": 20261203
+  "seed": 20261203,
+  "sizes": {
+    "G16": 48
+  },
+  "versions": {
+    "G16": 2
+  }
 }

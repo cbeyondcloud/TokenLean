@@ -1231,6 +1231,8 @@ def main() -> int:
     ap.add_argument("--showcase-stage", default="measure", choices=["search", "measure", "quick"],
                     help="showcase: 'search' picks each step's setting on the search items; "
                          "'measure' runs the chosen settings on the rest; 'quick' a few of those")
+    ap.add_argument("--showcase-steps", default="",
+                    help="showcase: run only these steps, comma-separated (e.g. G16,G19)")
     ap.add_argument("--model", default=os.environ.get("AB_MODEL", ""),
                     help="showcase: the model under test (default: the first provider with a key)")
     ap.add_argument("--provider", default="",

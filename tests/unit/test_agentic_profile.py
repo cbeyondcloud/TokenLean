@@ -455,6 +455,8 @@ async def test_switching_a_group_back_on_is_detected(monkeypatch, group):
         cfg["groups"][group]["enabled"] = True
         if group == "G10_memory":       # ships replacing nothing; on alone changes no request
             cfg["groups"][group]["compact_pct"] = 100
+        if group == "G16_agent_arch":   # prunes only tools it can rank (#230); here only
+            cfg["groups"][group]["max_tools_per_agent"] = 1   # write_file outscores the rest
 
     # control: the same request under the unmodified profile is forwarded as sent
     assert await _changes_with(monkeypatch, lambda cfg: None, model, messages) == []

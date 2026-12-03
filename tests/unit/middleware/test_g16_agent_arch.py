@@ -208,7 +208,8 @@ class TestG16AgentArch:
     async def test_too_many_tools_are_pruned(self, make_ctx):
         # Threshold is 3 in minimal_config
         tools = [{"name": f"tool_{i}", "description": "A test tool."} for i in range(10)]
-        ctx = make_ctx(params={"tools": tools})
+        # The request names three tools, so the ranking has evidence for exactly the cap.
+        ctx = make_ctx([{"role": "user", "content": "use 0, 1 and 2"}], params={"tools": tools})
         from middleware.g16_agent_arch import G16AgentArch
         ctx = await G16AgentArch().process_request(ctx)
 
@@ -273,8 +274,9 @@ class TestG16RelevanceToolSelection:
         from middleware.g16_agent_arch import G16AgentArch
         ctx = await G16AgentArch().process_request(ctx)
         kept = _tool_names(ctx.params["tools"])
-        assert len(kept) == 3
         assert "get_user_profile" in kept  # the whole point — not dropped despite being last
+        # Only one tool matched; the other four tie at zero, so none of them is cut by guess.
+        assert len(kept) == 5
 
     async def test_relevance_is_order_independent(self, make_ctx):
         base = [
@@ -324,11 +326,12 @@ class TestG16RelevanceToolSelection:
 
     async def test_relevance_respects_cap(self, make_ctx):
         tools = [{"function": {"name": f"tool_{i}", "description": "generic"}} for i in range(9)]
-        ctx = make_ctx([{"role": "user", "content": "do something"}], params={"tools": tools})
+        ctx = make_ctx([{"role": "user", "content": "do 1, then 3, then 5"}], params={"tools": tools})
         from middleware.g16_agent_arch import G16AgentArch
         ctx = await G16AgentArch().process_request(ctx)
         max_tools = ctx.config["groups"]["G16_agent_arch"]["max_tools_per_agent"]
         assert len(ctx.params["tools"]) == max_tools
+        assert set(_tool_names(ctx.params["tools"])) == {"tool_1", "tool_3", "tool_5"}
 
     async def test_order_strategy_keeps_first_n(self, make_ctx):
         tools = [{"function": {"name": f"tool_{i}", "description": "x"}} for i in range(5)]
@@ -339,13 +342,39 @@ class TestG16RelevanceToolSelection:
         # Explicit opt-out: blind first-N behaviour preserved for backward compat
         assert _tool_names(ctx.params["tools"]) == ["tool_0", "tool_1", "tool_2"]
 
-    async def test_no_query_overlap_falls_back_to_order(self, make_ctx):
-        # No token overlap → all scores 0 → stable original order (first N)
+    async def test_no_query_overlap_prunes_nothing(self, make_ctx):
+        # Backlog #230: no token overlap → all scores tie at 0 → the ranking has no evidence,
+        # so nothing is cut (the old first-N cut dropped whichever tool sat late in the list).
         tools = [{"function": {"name": f"alpha{i}", "description": "zzz"}} for i in range(5)]
         ctx = make_ctx([{"role": "user", "content": "unrelated request text"}], params={"tools": tools})
         from middleware.g16_agent_arch import G16AgentArch
         ctx = await G16AgentArch().process_request(ctx)
-        assert _tool_names(ctx.params["tools"]) == ["alpha0", "alpha1", "alpha2"]
+        assert _tool_names(ctx.params["tools"]) == [f"alpha{i}" for i in range(5)]
+        assert any("none pruned" in w for w in ctx.params["_token_opt_warnings"])
+
+    async def test_system_prompt_words_do_not_rank_tools(self, make_ctx):
+        """Backlog #230: a long policy shares words with some tools' descriptions; those tools
+        took every slot and `convert_currency` was cut for a currency request."""
+        tools = [{"function": {"name": n, "description": d}} for n, d in [
+            ("run_tests", "Run the tests and report each build failure."),
+            ("build_project", "Build the project and report each failure."),
+            ("load_report", "Load a report and each failure."),
+            ("convert_currency", "Convert currency."),
+            ("write_note", "Write a note."),
+        ]]
+        policy = "Report each build failure. Run the tests. Load the project report. " * 20
+        ctx = make_ctx([{"role": "system", "content": policy},
+                        {"role": "user", "content": "Calculate 500 euros in US dollars."}],
+                       params={"tools": tools})
+        from middleware.g16_agent_arch import G16AgentArch
+        ctx = await G16AgentArch().process_request(ctx)
+        assert "convert_currency" in _tool_names(ctx.params["tools"])
+
+    def test_ties_at_the_cut_off_are_kept(self):
+        from middleware.g16_agent_arch import _select_tools
+        tools = [{"function": {"name": n}} for n in ("get_a", "get_b", "get_c", "put_d")]
+        kept = _select_tools(tools, [{"role": "user", "content": "get it"}], 2)
+        assert _tool_names(kept) == ["get_a", "get_b", "get_c"]   # three tie above put_d
 
     async def test_malformed_tool_does_not_crash(self, make_ctx):
         tools = [
@@ -358,7 +387,7 @@ class TestG16RelevanceToolSelection:
         ctx = make_ctx([{"role": "user", "content": "get the user profile"}], params={"tools": tools})
         from middleware.g16_agent_arch import G16AgentArch
         ctx = await G16AgentArch().process_request(ctx)  # must not raise
-        assert len(ctx.params["tools"]) == 3
+        assert "get_user_profile" in _tool_names([t for t in ctx.params["tools"] if isinstance(t, dict)])
 
 
 class TestCompactionKeepsBothEnds:
