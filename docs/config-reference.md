@@ -1345,7 +1345,7 @@ Agent-architecture enforcement — bounds system-prompt size and tool count.
 | `max_system_prompt_tokens` | `4096` | Budget above which an oversized system prompt is reported (and, in `compact` mode, enforced). Code fallback when the key is absent is also 4096 |
 | `system_prompt_overflow` | `warn` | `warn` — leave the prompt byte-identical and record a warning. `compact` — enforce the cap by dropping the **middle**, keeping the opening role and the closing policy, with an explicit elision marker. Before 2026-09-06 this was an unconditional blind **tail** cut, which deleted the end of the prompt — where closure rules, escalation rules and "never include credentials" instructions live. `compact` is still lossy in the middle, which is why `warn` is the default |
 | `max_tools_per_agent` | `20` | ⚠ Prune tools above this count |
-| `tool_selection_strategy` | `relevance` | When over the cap: `relevance` (keep most-relevant) vs `order` (first N). Relevance matches the request's words against each tool's name, description and parameters; names are split at `_` and at camelCase boundaries, so `startEngine` matches "start the engine" |
+| `tool_selection_strategy` | `relevance` | When over the cap: `relevance` (keep most-relevant) vs `order` (first N). Relevance matches the request's words against each tool's name, description and parameters; names are split at `_` and at camelCase boundaries, so `startEngine` matches "start the engine". Scored against the conversation, not the system prompt; a tool is cut only when at least `max_tools_per_agent` tools score higher, so a request that matches no tool's words keeps them all |
 
 ### G17_loop
 | Parameter | Default | Description |

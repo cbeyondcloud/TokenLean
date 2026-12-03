@@ -23,6 +23,14 @@ date changes.
 
 ## 2026-12-03
 
+### Agent tool pruning no longer drops a tool it cannot rank — Bug fix
+When an agent sends more tools than `max_tools_per_agent`, G16 keeps the ones whose words match the
+request. It scored them against the whole prompt, so a long system prompt decided the ranking whatever
+the user asked, and when nothing matched it cut by list order. "Calculate 500 euros in US dollars" lost
+`convert_currency` at both 10 and 20 tools, and the model answered without it. Tools are now scored
+against the conversation only, and a tool is dropped only when at least the limit's worth of tools match
+the request better; ties at the cut-off are kept. G16 now prunes less, so its savings go DOWN.
+
 ### The benchmark can now show each step at its best, with any provider's key, in one command — Enhancement (OSS)
 `run.ps1 --showcase --quick` / `run.sh --showcase --quick` (or `run_ab.py --workload showcase`) measures each
 proxy step on a small set of requests written for it, at the setting that saves most while keeping the facts
@@ -30,7 +38,9 @@ a direct answer had, and ends by opening a self-contained `report.html`. Figures
 labelled so: never added together, and steps that only save once you configure them say what to set. Any
 `LLM_KEY_<PROVIDER>` in `.env` works; routing is off and summaries use the model under test, so no request
 goes to a model you did not choose. The data ships in the repo (`showcase/`, seeded, hash-checked): no
-download. The launchers also create their own admin key instead of stopping when a key file already exists.
+download. The launchers also create their own admin key instead of stopping when a key file already exists. The
+settings are frozen from a search on separate requests; history compaction and context reuse had no
+setting that saved tokens there and are listed with the reason.
 - **OSS:** `showcase.py`, `build_showcase.py`, `render_report.py`, `pin_config.py --profile showcase`,
   `examples/benchmark/requirements.txt`.
 

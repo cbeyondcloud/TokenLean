@@ -154,7 +154,23 @@ NOT_SHOWN = {
 
 # FROZEN after the search stage, before any published figure: {step: grid label or None}.
 # None = no setting kept the facts on the search items; the step is shown with no figure.
-FROZEN: dict = {}
+# Chosen by the search stage on the search split (2026-12-03, openrouter/deepseek/
+# deepseek-v4.1-flash-1017, $0.03): per step, the highest-saving setting that kept every fact.
+# None = no setting both saved tokens and kept the facts; the step is reported with the reason.
+# G16 re-searched 2026-12-03 on its v2 set after the #230 fix ($0.02): max-10 and max-20 both
+# 7.4% (system-prompt compaction only; no request matched enough tools' words to prune).
+FROZEN: dict = {"G01": "ratio-0.85", "G04": "rule", "G05": "semantic-0.95",
+                "G08": "registry+short-descriptions", "G10": None, "G13": "auto-detect",
+                "G16": "max-10", "G19": "shipped", "G22": "threshold-0.92", "G26": "at-70",
+                "G28": None}
+NO_SETTING = {
+    "G10": "no setting saved tokens on these chats: the summary of older turns is written "
+           "again on every request, so at 25% and 50% the proxy sent 31% and 55% more than "
+           "direct (search, 2026-12-03)",
+    "G28": "the model fetched the stored block back on every turn, so with the fetch counted "
+           "the proxy sent 76% more than direct (search, 2026-12-03); it saves only where "
+           "most turns do not need the stored detail",
+}
 
 
 def tenant_for(step: str, label: str) -> str:
@@ -307,11 +323,13 @@ def stage_items(items: list, stage: str) -> list:
     return measure[:QUICK] if stage == "quick" else measure
 
 
-def arms_for(stage: str, frozen: dict | None = None) -> list:
-    """[(step, label)] the stage runs, in order."""
+def arms_for(stage: str, frozen: dict | None = None, steps=None) -> list:
+    """[(step, label)] the stage runs, in order; ``steps`` limits it to those steps."""
     frozen = FROZEN if frozen is None else frozen
     out = []
     for step, s in SHOWCASES.items():
+        if steps and step not in steps:
+            continue
         if stage == "search":
             out += [(step, label) for label in s.grid]
         elif frozen.get(step):
@@ -483,7 +501,11 @@ def run(args, prices: dict, env: dict) -> int:
     except (OSError, ValueError, KeyError) as exc:
         return ab._fail(f"showcase data: {exc}")
     rate = price_of(choice["proxy"], prices)
-    plan = arms_for(stage)
+    only = [x.strip().upper() for x in (getattr(args, "showcase_steps", "") or "").split(",") if x.strip()]
+    unknown = [x for x in only if x not in SHOWCASES]
+    if unknown:
+        return ab._fail(f"--showcase-steps: unknown step(s) {', '.join(unknown)}")
+    plan = arms_for(stage, steps=only)
     per_step = {step: stage_items(items, stage) for step, items in sets.items()}
 
     # Cost preview from the data's own size (4 characters per token).
@@ -592,7 +614,7 @@ def run(args, prices: dict, env: dict) -> int:
               "priced": rate is not None, "data_hash": data_hash, "folder": str(folder),
               "date": time.strftime("%Y-%m-%d"), "rows": rows,
               "chosen": choose(rows) if stage == "search" else None,
-              "not_shown": NOT_SHOWN, "incomplete": incomplete,
+              "not_shown": NOT_SHOWN if stage == "search" else {**NOT_SHOWN, **{k: NO_SETTING.get(k, "no setting kept the facts while saving tokens") for k, v in FROZEN.items() if v is None}}, "incomplete": incomplete,
               "showcases": {k: {"traffic": v.traffic, "setup": v.setup, "note": v.note,
                                 "grid": {lab: _fill(g, choice["proxy"]) for lab, g in v.grid.items()}}
                             for k, v in SHOWCASES.items()},

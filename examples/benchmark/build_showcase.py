@@ -36,6 +36,10 @@ OUT = HERE / "showcase"
 SEED = 20261203
 ITEMS = 24          # per step
 SEARCH = 8          # the first SEARCH items of each set choose the setting; the rest measure
+# Sets rebuilt after a finding, with their own size and a new draw (the version goes into the
+# seed, so no request of an earlier version can reappear in either split).
+SIZES = {"G16": 48}
+VERSIONS = {"G16": 2}
 
 ANSWER_STYLE = ("Answer in one to three sentences. Quote exact figures, dates, names and IDs "
                 "from the material as written.")
@@ -259,11 +263,11 @@ def tool_registry() -> dict:
                       for intent, names in TOOL_DOMAINS.items() for n in names]}
 
 
-def _tool_items(rng, n_tools: int, system_extra: str = ""):
+def _tool_items(rng, n_tools: int, system_extra: str = "", n_items: int = ITEMS):
     all_names = [n for names in TOOL_DOMAINS.values() for n in names]
     out = []
     tasks = list(TOOL_TASKS.items())
-    for i in range(ITEMS):
+    for i in range(n_items):
         want, task = tasks[i % len(tasks)]
         names = [want] + rng.sample([n for n in all_names if n != want], n_tools - 1)
         rng.shuffle(names)
@@ -284,10 +288,16 @@ def _long_policy(rng) -> str:
 
 
 def g16(rng):
-    """An agent with every tool the workspace has (42) and a long operating policy."""
-    items = _tool_items(rng, 42)
-    for it in items:
+    """An agent with every tool the workspace has (42) and a long operating policy.
+
+    48 requests, each of the 12 tasks four times: the first 24 (every task twice) choose the
+    setting, the last 24 (every task twice) measure it. Version 1 had 24 requests with the first
+    8 as search, so four tasks were never seen when the tool limit was chosen (backlog #228)."""
+    n = SIZES["G16"]
+    items = _tool_items(rng, 42, n_items=n)
+    for i, it in enumerate(items):
         it["messages"][0]["content"] += "\n\n" + _long_policy(rng)
+        it["split"] = "search" if i < n // 2 else "measure"
     return items
 
 
@@ -475,9 +485,10 @@ def build() -> dict:
     """{step: [item, ...]} for every step, with ids and splits."""
     out = {}
     for step, fn in BUILDERS.items():
-        rng = random.Random(f"{SEED}-{step}")
+        version = VERSIONS.get(step, 1)
+        rng = random.Random(f"{SEED}-{step}" + (f"-v{version}" if version > 1 else ""))
         items = fn(rng)
-        assert len(items) == ITEMS, (step, len(items))
+        assert len(items) == SIZES.get(step, ITEMS), (step, len(items))
         for n, it in enumerate(items):
             it["id"] = f"{step}-{n:02d}"
             it["step"] = step
@@ -495,6 +506,7 @@ def render(sets: dict) -> dict:
                                          for it in items)
     files["tool-registry.yaml"] = _yaml(tool_registry())
     manifest = {"seed": SEED, "items_per_step": ITEMS, "search_items": SEARCH,
+                "sizes": SIZES, "versions": VERSIONS,
                 "provenance": "written in-house for the step each file is named after",
                 "files": {name: hashlib.sha256(text.encode("utf-8")).hexdigest()
                           for name, text in sorted(files.items())}}

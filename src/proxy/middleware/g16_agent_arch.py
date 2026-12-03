@@ -93,18 +93,22 @@ def _tool_relevance_score(tool: Any, query_tokens: set) -> float:
 def _select_tools(tools: List[Dict[str, Any]], messages: List[Dict[str, Any]], max_tools: int) -> List[Dict[str, Any]]:
     """Keep the `max_tools` tools most relevant to the request, preserving their original order.
 
-    Ranking is stable: ties (including the all-equal case) fall back to original list order,
-    so this degrades to the historical first-N behaviour when nothing is more relevant than
-    anything else — but never silently drops a clearly-referenced tool just because it sat
-    late in the list.
+    Relevance is scored against the conversation, not the system prompt: the system prompt is
+    the same on every request of an agent, so its words cannot say which tool THIS request
+    needs, and a long one decided the whole ranking (backlog #230: a 48-paragraph policy ranked
+    `run_tests` first for "calculate 500 euros in US dollars" and cut `convert_currency`).
+
+    A tool is dropped only when at least `max_tools` tools score strictly higher than it does.
+    Tools tied with the last one kept are all kept, so a request that matches no tool's words
+    prunes nothing: the ranking has no evidence about which of them the request needs, and
+    cutting by list order silently removed the one it did need. The list can therefore stay
+    above `max_tools`; the cap is a target, never a reason to guess.
     """
-    query_tokens = _message_text_tokens(messages)
-    ranked = sorted(
-        range(len(tools)),
-        key=lambda i: (-_tool_relevance_score(tools[i], query_tokens), i),
-    )
-    keep = sorted(ranked[:max_tools])
-    return [tools[i] for i in keep]
+    convo = [m for m in messages if m.get("role") not in ("system", "developer")]
+    query_tokens = _message_text_tokens(convo or messages)
+    scores = [_tool_relevance_score(t, query_tokens) for t in tools]
+    cutoff = sorted(scores, reverse=True)[max_tools - 1] if max_tools > 0 else float("inf")
+    return [t for t, s in zip(tools, scores) if s >= cutoff]
 
 
 _ELISION = (
@@ -329,10 +333,13 @@ class G16AgentArch:
                     ctx.params["tools"] = tools[:max_tools]
             else:
                 ctx.params["tools"] = tools[:max_tools]
+            kept = len(ctx.params["tools"])
             warnings.append(
                 f"{len(tools)} tools loaded > {max_tools} threshold — "
-                f"pruned to {max_tools} by {strategy} (consider sub-agent decomposition and "
-                "intent-based tool pruning, G08)"
+                + (f"pruned to {kept} by {strategy}" if kept < len(tools) else
+                   "none pruned: the request matched no tool's words, so the ranking could not "
+                   "tell which tools it needs")
+                + " (consider sub-agent decomposition and intent-based tool pruning, G08)"
             )
 
         if warnings:

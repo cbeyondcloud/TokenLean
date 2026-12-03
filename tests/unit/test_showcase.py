@@ -37,9 +37,10 @@ def test_the_files_on_disk_are_what_the_builder_writes():
 
 def test_every_set_has_its_size_split_and_a_check():
     for step, items in bs.build().items():
-        assert len(items) == bs.ITEMS
+        size = bs.SIZES.get(step, bs.ITEMS)
+        assert len(items) == size
         assert {i["split"] for i in items} == {"search", "measure"}
-        assert len({i["id"] for i in items}) == bs.ITEMS
+        assert len({i["id"] for i in items}) == size
         checked = {}
         for it in items:
             has = bool(it["expected_facts"] or it.get("expected_tool"))
@@ -349,3 +350,41 @@ def test_proxy_tool_results_survive_normalisation():
                                                        "result": {"text": "x"}}}])
     assert tc[0]["function"]["result"] == {"text": "x"}
     assert "result" not in ab._norm_tool_calls([{"id": "c", "function": {"name": "n"}}])[0]["function"]
+
+
+def test_frozen_settings_are_real_grid_labels_and_every_step_is_decided():
+    """The measure stage runs only settings chosen on the search split; a step with no
+    fact-safe saving setting is named with its reason instead of silently missing."""
+    assert set(sc.FROZEN) == set(sc.STEP_ORDER)
+    for step, label in sc.FROZEN.items():
+        if label is None:
+            assert sc.NO_SETTING.get(step)
+        else:
+            assert label in sc.SHOWCASES[step].grid, (step, label)
+    measured = dict(sc.arms_for("measure"))
+    assert set(measured) == {k for k, v in sc.FROZEN.items() if v}
+
+
+def test_g16_search_and_measure_each_cover_every_task():
+    """Backlog #228: version 1 chose the tool limit on 8 requests that never asked for four of
+    the twelve tasks. Both splits now hold every task twice, from a new draw."""
+    items = bs.build()["G16"]
+    tasks = set(bs.TOOL_TASKS)
+    for split in ("search", "measure"):
+        got = [i["expected_tool"] for i in items if i["split"] == split]
+        assert set(got) == tasks and len(got) == 2 * len(tasks)
+
+
+def test_g16_v2_shares_no_tool_list_with_v1():
+    """The version goes into the seed, so no v1 request reappears in either split."""
+    import random
+    v1 = bs.g16(random.Random(f"{bs.SEED}-G16"))
+    v2 = bs.build()["G16"]
+    key = lambda it: tuple(t["function"]["name"] for t in it["tools"])
+    assert not {key(i) for i in v1} & {key(i) for i in v2}
+
+
+def test_arms_for_limits_to_named_steps():
+    arms = sc.arms_for("search", steps=["G16"])
+    assert arms and {s for s, _ in arms} == {"G16"}
+    assert {s for s, _ in sc.arms_for("search")} == set(sc.SHOWCASES)
