@@ -10,6 +10,28 @@ vs `final_tokens_sent`), plus a config-priced cost estimate and an automated qua
 
 ---
 
+## See it yourself: each step at its best (any provider, one command)
+
+```powershell
+# 1. put any provider's key in .env at the repo root, e.g. LLM_KEY_OPENAI=sk-...,
+#    LLM_KEY_ANTHROPIC=..., LLM_KEY_GEMINI=... or LLM_KEY_OPENROUTER=...
+# 2. pip install -r examples/benchmark/requirements.txt
+.\examples\benchmark\run.ps1 --showcase --quick      # Windows
+./examples/benchmark/run.sh --showcase --quick       # Linux / macOS
+```
+
+Each proxy step runs on a few requests written for it (long pasted documents for prompt
+compression, repeated questions for the answer cache, a 40-tool agent for tool loading, ...),
+once directly to your provider and once through the proxy with only that step on. It ends by
+opening `report.html`: per step, the input-token saving, how many requests it acted on, whether
+the answers kept their facts, and what you would need to configure. Drop `--quick` to run every
+measure request; `--model <name>` picks the model; `--dry-run-cost` prints the bill first.
+
+These are **best cases**, labelled so: traffic built for one step, never added together. Your
+mix will save less. For what a default install saves on recorded real agent sessions, see
+`--steps` below. How it works: [showcase.py](showcase.py); the data: [showcase/](showcase/)
+(written in-house, seeded, see [DATA_LICENSES.md](DATA_LICENSES.md)).
+
 ## Quick start — steps to run
 
 Run everything **from the repo root**. The launcher checks prerequisites, starts

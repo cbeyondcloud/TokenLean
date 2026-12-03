@@ -206,6 +206,27 @@ class TestRegistryPathWithNoBucket:
         assert registry == _MOCK_REGISTRY
 
 
+class TestLocalRegistryPath:
+    """2026-12-03. A local `registry_path` was ignored: every non-gs:// value fell back to
+    TOOL_REGISTRY_PATH / config/tool-registry.yaml, so a tenant could not be given its own
+    registry file. A local path is now read as written."""
+
+    def test_a_local_path_is_read(self, tmp_path):
+        from middleware import g08_tool_loading as g08
+        g08._registry_cache = {}
+        reg = tmp_path / "tenant-registry.yaml"
+        reg.write_text("tools:\n  - name: only_mine\n    intents: [default]\n", encoding="utf-8")
+        assert [t["name"] for t in g08._load_registry({"registry_path": str(reg)})] == ["only_mine"]
+
+    def test_an_empty_path_still_uses_the_default_file(self, tmp_path, monkeypatch):
+        from middleware import g08_tool_loading as g08
+        g08._registry_cache = {}
+        reg = tmp_path / "default.yaml"
+        reg.write_text("tools:\n  - name: shared\n", encoding="utf-8")
+        monkeypatch.setenv("TOOL_REGISTRY_PATH", str(reg))
+        assert [t["name"] for t in g08._load_registry({"registry_path": ""})] == ["shared"]
+
+
 class TestClassifyIntent:
     """Direct unit tests for _classify_intent's keyword extraction."""
 

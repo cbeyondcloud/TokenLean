@@ -122,7 +122,11 @@ def _load_registry(cfg: Dict) -> List[Dict]:
             if registry_path.startswith("gs://"):
                 logger.debug("G08 registry_path %s names no GCS bucket - using the local registry",
                              registry_path)
-            local = os.getenv("TOOL_REGISTRY_PATH", "config/tool-registry.yaml")
+                local = os.getenv("TOOL_REGISTRY_PATH", "config/tool-registry.yaml")
+            else:
+                # A local registry_path is honoured. It used to be ignored like a bucketless
+                # gs:// path, so a tenant's own registry file could not be set per tenant.
+                local = registry_path or os.getenv("TOOL_REGISTRY_PATH", "config/tool-registry.yaml")
             with open(local) as f:
                 tools = yaml.safe_load(f).get("tools", [])
     except Exception as exc:

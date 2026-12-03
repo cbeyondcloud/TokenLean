@@ -21,6 +21,37 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-03
+
+### The benchmark can now show each step at its best, with any provider's key, in one command — Enhancement (OSS)
+`run.ps1 --showcase --quick` / `run.sh --showcase --quick` (or `run_ab.py --workload showcase`) measures each
+proxy step on a small set of requests written for it, at the setting that saves most while keeping the facts
+a direct answer had, and ends by opening a self-contained `report.html`. Figures are best cases and are
+labelled so: never added together, and steps that only save once you configure them say what to set. Any
+`LLM_KEY_<PROVIDER>` in `.env` works; routing is off and summaries use the model under test, so no request
+goes to a model you did not choose. The data ships in the repo (`showcase/`, seeded, hash-checked): no
+download. The launchers also create their own admin key instead of stopping when a key file already exists.
+- **OSS:** `showcase.py`, `build_showcase.py`, `render_report.py`, `pin_config.py --profile showcase`,
+  `examples/benchmark/requirements.txt`.
+
+### Tool loading now reads a tenant's own local tool registry file — Bug fix
+A `G8_tools.registry_path` that was a local path was ignored: every value that was not a `gs://` URL fell
+back to `TOOL_REGISTRY_PATH` or `config/tool-registry.yaml`, so a tenant could not be given its own registry.
+A local path is now read as written; an empty value still uses the default file.
+
+### History compaction no longer replaces old turns with an empty summary — Bug fix
+On a model that reasons before answering, the thinking counts against the summary's output limit, so the
+summary of older turns could come back empty. History compaction (G10) then replaced those turns with
+nothing, and the model answered as if they had never been said; budget compaction (G26) re-paid for the
+summary on every request. An empty summary is now retried once with more room
+(`summary_retry_max_tokens`, 2048), and if there is still none the history is sent as it was.
+
+### Duplicate-message removal now collapses every run of repeats, not only one at the end — Bug fix
+When a user re-sent nearly the same message several times in a row, only a run at the very end of the
+chat was reduced to its last copy. A run followed by the assistant's reply, a system message or any
+non-text message kept every copy, so the step removed almost nothing from real chats. Every run now keeps
+only its last copy. This is on by default, so default installs now send fewer tokens on such chats.
+
 ## 2026-12-02
 
 ### The public benchmark now measures savings per step, and blended, on one running proxy — Enhancement (OSS)

@@ -40,6 +40,10 @@ DEFAULT_COMPACT_PCT = 0
 # of it on every request would cost about as many tokens as sending it, so the read is
 # bounded; what falls outside is dropped without being read.
 DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS = 8000
+# Output budget for the one retry of a summary that came back empty because a reasoning
+# model spent its whole budget thinking (see ``summarise_turns``).
+DEFAULT_SUMMARY_RETRY_MAX_TOKENS = 2048
+SUMMARY_UNAVAILABLE = "[summary unavailable]"
 
 
 def safe_window_split(turns: List[Dict], keep: int) -> int:
@@ -228,6 +232,7 @@ async def summarise_turns(
     max_turns: int = WINDOW_SUMMARY_MAX_TURNS,
     max_tokens: int = 150,
     max_input_tokens: int = 0,
+    empty_retry_max_tokens: int = DEFAULT_SUMMARY_RETRY_MAX_TOKENS,
 ) -> str:
     """Summarise old conversation turns using a cheap model.
 
@@ -244,6 +249,12 @@ async def summarise_turns(
     the summariser model itself would reject — and a failed summariser means no compaction at
     all. When the budget is exceeded the OLDEST messages are dropped first, keeping the part
     of the history closest to the live conversation.
+
+    ``empty_retry_max_tokens``: a model that reasons before answering counts its thinking
+    inside ``max_tokens``, so a budget sized for a short summary can be spent entirely on
+    thinking and come back empty (``finish_reason: "length"``). That case is retried once
+    with this larger budget (0 or not above ``max_tokens`` = no retry). An empty result is
+    returned as "" and callers must keep the history they would have replaced.
     """
     if not turns:
         return ""
@@ -260,12 +271,12 @@ async def summarise_turns(
                 summary_adapter.name, getattr(ctx, "tenant_id", "default"), ctx
             )
         except ProviderKeyError:
-            return "[summary unavailable]"
+            return SUMMARY_UNAVAILABLE
         if not provider_key and summary_adapter.requires_api_key():
             logger.warning(
                 "summarisation: provider key unavailable for %s", summary_adapter.name
             )
-            return "[summary unavailable]"
+            return SUMMARY_UNAVAILABLE
 
         selected = _fit_turns_to_budget(turns[:max(1, max_turns)], max_input_tokens, ctx)
         text = "\n".join(f"{m.get('role','')}: {_content_to_text(m.get('content'))}"
@@ -277,45 +288,57 @@ async def summarise_turns(
         )
         # This is a real provider call made inside the request pipeline; count its
         # wall-time as LLM (not proxy) time so the SLA latency split stays honest.
-        _t0 = time.time()
-        _exc = None
-        try:
-            response = await litellm.acompletion(
-                model=_call_model,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Summarise this conversation history in 3-4 compact sentences. "
-                            f"Preserve key facts, decisions, and context:\n\n{text}"
-                        ),
-                    }
-                ],
-                **_call_kwargs,
-                max_tokens=max_tokens,
-                timeout=request_timeout_for(ctx.config, summary_model),
-            )
-        except BaseException as e:
-            _exc = e
-            raise
-        finally:
+        budgets = [max_tokens]
+        if empty_retry_max_tokens and empty_retry_max_tokens > max_tokens:
+            budgets.append(empty_retry_max_tokens)
+        content = ""
+        for budget in budgets:
+            _t0 = time.time()
+            _exc = None
             try:
-                ctx.llm_elapsed_ms += (time.time() - _t0) * 1000.0
-            except Exception as err:
-                logger.debug("LLM time not added: %r", err)
-            # Feed the breaker (observation only; review K7 — summary calls are real
-            # provider traffic the breaker must see).
-            try:
-                from providers.resilience import note_provider_outcome
-                note_provider_outcome(
-                    getattr(summary_adapter, "name", ""), _exc, ctx.config or {}
+                response = await litellm.acompletion(
+                    model=_call_model,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Summarise this conversation history in 3-4 compact sentences. "
+                                f"Preserve key facts, decisions, and context:\n\n{text}"
+                            ),
+                        }
+                    ],
+                    **_call_kwargs,
+                    max_tokens=budget,
+                    timeout=request_timeout_for(ctx.config, summary_model),
                 )
-            except Exception as err:
-                logger.debug("provider outcome not recorded: %r", err)
-        # A paid call that is not the answer: G18 adds it to the request's cost.
-        from middleware import record_provider_call
-        record_provider_call(ctx, summary_model, response, side=True)
-        return response.choices[0].message.content or ""
+            except BaseException as e:
+                _exc = e
+                raise
+            finally:
+                try:
+                    ctx.llm_elapsed_ms += (time.time() - _t0) * 1000.0
+                except Exception as err:
+                    logger.debug("LLM time not added: %r", err)
+                # Feed the breaker (observation only; review K7 — summary calls are real
+                # provider traffic the breaker must see).
+                try:
+                    from providers.resilience import note_provider_outcome
+                    note_provider_outcome(
+                        getattr(summary_adapter, "name", ""), _exc, ctx.config or {}
+                    )
+                except Exception as err:
+                    logger.debug("provider outcome not recorded: %r", err)
+            # A paid call that is not the answer: G18 adds it to the request's cost.
+            from middleware import record_provider_call
+            record_provider_call(ctx, summary_model, response, side=True)
+            content = response.choices[0].message.content or ""
+            finish = getattr(response.choices[0], "finish_reason", "") or ""
+            if content.strip() or finish != "length":
+                break
+            logger.info("summary came back empty at %d output tokens (the model's reasoning "
+                        "used the budget); %s", budget,
+                        "retrying once with more room" if budget != budgets[-1] else "giving up")
+        return content
     except Exception as exc:
         logger.warning("summarisation failed: %s", exc)
-        return "[summary unavailable]"
+        return SUMMARY_UNAVAILABLE

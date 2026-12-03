@@ -280,6 +280,35 @@ class TestSlidingWindowToolPairing:
                    if m.get("role") == "system")
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("summary", ["", "  ", "[summary unavailable]"])
+    async def test_no_summary_keeps_the_history_as_sent(self, make_ctx, summary):
+        """Replacing turns with an empty summary deletes them; keep them and save nothing."""
+        from middleware import g10_memory
+        msgs = [{"role": "system", "content": "sys"}] + [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"}
+            for i in range(20)]
+        ctx = make_ctx([dict(m) for m in msgs])
+        with patch.object(g10_memory, "_summarise", new_callable=AsyncMock,
+                          return_value=summary) as summ:
+            await g10_memory._apply_sliding_window(ctx, window=2, summary_model="m")
+        assert summ.await_count == 1
+        assert ctx.messages == msgs
+        assert not [s for s in ctx.savings.step_savings if s.group == "G10"]
+
+    @pytest.mark.asyncio
+    async def test_the_retry_budget_comes_from_config(self, make_ctx):
+        from middleware import g10_memory
+        msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"}
+                for i in range(20)]
+        ctx = make_ctx(msgs)
+        ctx.config["groups"]["G10_memory"]["summary_retry_max_tokens"] = 999
+        with patch.object(g10_memory, "_summarise", new_callable=AsyncMock,
+                          return_value="s") as summ:
+            await g10_memory._apply_sliding_window(ctx, window=2, summary_model="m")
+        assert summ.await_args.kwargs["empty_retry_max_tokens"] == 999
+
+
 # ── The lookup query and the skills threshold are the group's settings ───────
 _LONG_QUESTION = "q" * 1000
 

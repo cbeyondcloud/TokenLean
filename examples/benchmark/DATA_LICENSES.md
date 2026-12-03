@@ -56,6 +56,15 @@ files (no tool definitions either); ITBench-Trajectories (non-commercial); Brows
 trajectories (no licence); GAIA (gated); `Salesforce/APIGen-MT-5k`, LoCoMo, WebLINX
 (non-commercial). Ops/incident agents and deep-research agents are therefore **not measured**.
 
+## Showcase sets (`--workload showcase`)
+
+`showcase/<step>.jsonl` is **written in-house** by `build_showcase.py`, one set per proxy step,
+each built to be the kind of traffic that step acts on (long pasted documents for prompt
+compression, repeated questions for the answer cache, and so on). It is not drawn from any
+public benchmark and is not presented as one: every figure from it is labelled "on traffic
+built for this step". Apache-2.0 (this repo). The generator is seeded; `showcase/MANIFEST.json`
+holds each file's sha256, and `build_showcase.py --check` confirms the files match the seed.
+
 ## Share-alike / attribution notices
 
 - **HotpotQA (CC BY-SA 4.0):** © the HotpotQA authors (Yang, Qi, Zhang et al.). The

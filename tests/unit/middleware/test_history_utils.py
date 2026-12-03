@@ -130,3 +130,59 @@ class TestSummariseTurnsCaps:
         assert "describe this diagram" in prompt
         assert "AAAA" not in prompt
         assert "[image_url]" in prompt
+
+
+@pytest.mark.asyncio
+class TestEmptySummaryRetry:
+    """A reasoning model counts its thinking inside max_tokens; a short summary budget can
+    be spent entirely on thinking and come back empty (finish_reason "length")."""
+
+    @staticmethod
+    def _wire(monkeypatch, replies, seen):
+        fake_adapter = MagicMock()
+        fake_adapter.name = "openai"
+        fake_adapter.requires_api_key.return_value = True
+        fake_adapter.build_call.return_value = ("m", {"api_key": "sk"})
+
+        async def _acompletion(**kwargs):
+            seen.append(kwargs["max_tokens"])
+            content, finish = replies[len(seen) - 1]
+            return SimpleNamespace(choices=[SimpleNamespace(
+                message=SimpleNamespace(content=content), finish_reason=finish)])
+
+        import litellm
+        monkeypatch.setattr("providers.get_adapter", lambda *a, **k: fake_adapter)
+        monkeypatch.setattr("providers.get_provider_entry", lambda *a, **k: {})
+        monkeypatch.setattr("auth.api_key_manager.get_llm_provider_key", lambda *a, **k: "sk")
+        monkeypatch.setattr(litellm, "acompletion", _acompletion)
+
+    async def test_empty_for_lack_of_room_is_retried_once_with_more(self, make_ctx, monkeypatch):
+        seen = []
+        self._wire(monkeypatch, [("", "length"), ("the summary", "stop")], seen)
+        turns = [{"role": "user", "content": "a"}]
+        out = await summarise_turns(turns, "m", make_ctx([]), max_tokens=400,
+                                    empty_retry_max_tokens=2048)
+        assert out == "the summary" and seen == [400, 2048]
+
+    async def test_still_empty_returns_empty(self, make_ctx, monkeypatch):
+        seen = []
+        self._wire(monkeypatch, [("", "length"), ("", "length")], seen)
+        out = await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
+                                    empty_retry_max_tokens=2048)
+        assert out == "" and seen == [150, 2048]
+
+    async def test_no_retry_when_it_answered_or_stopped_for_another_reason(self, make_ctx,
+                                                                         monkeypatch):
+        for replies in ([("fine", "stop")], [("", "stop")]):
+            seen = []
+            self._wire(monkeypatch, replies + [("x", "stop")], seen)
+            await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
+                                  empty_retry_max_tokens=2048)
+            assert seen == [150]
+
+    async def test_zero_disables_the_retry(self, make_ctx, monkeypatch):
+        seen = []
+        self._wire(monkeypatch, [("", "length"), ("x", "stop")], seen)
+        await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
+                              empty_retry_max_tokens=0)
+        assert seen == [150]

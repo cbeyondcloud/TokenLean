@@ -110,6 +110,33 @@ class TestG22Deduplication:
         assert result.messages == [msgs[1], msgs[2]]
 
     @pytest.mark.asyncio
+    async def test_a_run_ended_by_the_other_role_keeps_only_its_last_member(self):
+        """2026-12-03. A run of re-sent user messages followed by the assistant's reply kept
+        EVERY copy: only a run at the very end of the conversation was collapsed, so in any
+        real multi-turn chat the step removed almost nothing (found by the showcase run)."""
+        msgs = [
+            {"role": "system", "content": "You are a support assistant."},
+            {"role": "user", "content": "My invoice INV-77 shows the wrong amount, please fix it."},
+            {"role": "user", "content": "My invoice INV-77 shows the wrong amount, please fix it!"},
+            {"role": "assistant", "content": "I have corrected invoice INV-77."},
+            {"role": "user", "content": "Thanks. Is the refund on its way?"},
+        ]
+        ctx = _make_ctx(msgs, enabled=True, threshold=0.9)
+        result = await G22Deduplication().process_request(ctx)
+        assert result.messages == [msgs[0], msgs[2], msgs[3], msgs[4]]
+
+    @pytest.mark.asyncio
+    async def test_a_run_ended_by_a_system_message_keeps_only_its_last_member(self):
+        msgs = [
+            {"role": "user", "content": "Please summarise the attached report for me today."},
+            {"role": "user", "content": "Please summarise the attached report for me today!"},
+            {"role": "system", "content": "Context: the report is attached."},
+        ]
+        ctx = _make_ctx(msgs, enabled=True, threshold=0.9)
+        result = await G22Deduplication().process_request(ctx)
+        assert result.messages == [msgs[1], msgs[2]]
+
+    @pytest.mark.asyncio
     async def test_the_saving_is_recorded_in_tokens(self):
         from savings.calculator import count_messages_tokens
         content = "What is the capital of France?"
