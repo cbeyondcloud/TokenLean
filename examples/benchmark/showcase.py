@@ -159,6 +159,9 @@ NOT_SHOWN = {
 # None = no setting both saved tokens and kept the facts; the step is reported with the reason.
 # G16 re-searched 2026-12-03 on its v2 set after the #230 fix ($0.02): max-10 and max-20 both
 # 7.4% (system-prompt compaction only; no request matched enough tools' words to prune).
+# The model the frozen settings were chosen on. A figure holds only for the model it was measured
+# on: on other models some of these settings lost facts (#233), so the report names both.
+FROZEN_ON = "openrouter/deepseek/deepseek-v4.1-flash-1017"
 FROZEN: dict = {"G01": "ratio-0.85", "G04": "rule", "G05": "semantic-0.95",
                 "G08": "registry+short-descriptions", "G10": None, "G13": "auto-detect",
                 "G16": "max-10", "G19": "shipped", "G22": "threshold-0.92", "G26": "at-70",
@@ -614,6 +617,7 @@ def run(args, prices: dict, env: dict) -> int:
               "priced": rate is not None, "data_hash": data_hash, "folder": str(folder),
               "date": time.strftime("%Y-%m-%d"), "rows": rows,
               "chosen": choose(rows) if stage == "search" else None,
+              "settings_chosen_on": choice["proxy"] if stage == "search" else FROZEN_ON,
               "not_shown": NOT_SHOWN if stage == "search" else {**NOT_SHOWN, **{k: NO_SETTING.get(k, "no setting kept the facts while saving tokens") for k, v in FROZEN.items() if v is None}}, "incomplete": incomplete,
               "showcases": {k: {"traffic": v.traffic, "setup": v.setup, "note": v.note,
                                 "grid": {lab: _fill(g, choice["proxy"]) for lab, g in v.grid.items()}}

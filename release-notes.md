@@ -21,6 +21,15 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-04
+
+### The benchmark showcase report names the model behind every figure — Enhancement (OSS)
+Settings chosen on one model lost facts on others: on two more models, prompt compression and
+budget-aware compaction both dropped facts at the settings chosen on the first. Each step's card now
+says which model it was measured on, the page says the figures hold for that model only, and when the
+settings were chosen on a different model the report says so and points to the search stage.
+- **OSS:** `examples/benchmark/render_report.py`, `showcase.FROZEN_ON`.
+
 ## 2026-12-03
 
 ### The benchmark showcase no longer caps answers at 200 tokens — Bug fix
