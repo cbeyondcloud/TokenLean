@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-04
 
+### The benchmark showcase takes a larger answer budget for reasoning models — Enhancement (OSS)
+`--showcase-answer-tokens` sets each request's answer budget (default 1,000). On two reasoning models the
+default ran out before some answers began, so steps lost facts they kept at 4,000. A run at another
+budget writes to its own run folder, and the report records the budget used.
+- **OSS:** `examples/benchmark/showcase.py`, `run_ab.py`.
+
 ### The benchmark showcase report names the model behind every figure — Enhancement (OSS)
 Settings chosen on one model lost facts on others: on two more models, prompt compression and
 budget-aware compaction both dropped facts at the settings chosen on the first. Each step's card now

@@ -322,6 +322,16 @@ def test_measure_reports_where_the_frozen_settings_were_chosen():
     assert sc.FROZEN_ON.startswith("openrouter/deepseek/")
 
 
+def test_answer_budget_can_be_raised_without_moving_default_run_folders():
+    """#234: a reasoning model can spend 1,000 tokens thinking and answer nothing; the budget
+    is an option, and only a non-default budget changes the run folder (so a rerun at a larger
+    budget never reuses calls logged at the smaller one)."""
+    src = (BENCH / "showcase.py").read_text(encoding="utf-8")
+    assert '(f"|{ANSWER_TOKENS}" if ANSWER_TOKENS != 1000 else "")' in src
+    assert "showcase_answer_tokens" in src and sc.ANSWER_TOKENS == 1000
+    assert "--showcase-answer-tokens" in (BENCH / "run_ab.py").read_text(encoding="utf-8")
+
+
 def test_an_empty_direct_answer_gives_no_figure():
     """A fact can only be lost if the direct answer had it; with nothing to check, a step
     has shown nothing about quality and must not be credited."""

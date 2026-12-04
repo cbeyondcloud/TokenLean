@@ -1233,6 +1233,9 @@ def main() -> int:
                          "'measure' runs the chosen settings on the rest; 'quick' a few of those")
     ap.add_argument("--showcase-steps", default="",
                     help="showcase: run only these steps, comma-separated (e.g. G16,G19)")
+    ap.add_argument("--showcase-answer-tokens", type=int, default=0,
+                    help="showcase: answer budget per request (default 1000); raise it for a "
+                         "reasoning model that runs out before answering")
     ap.add_argument("--model", default=os.environ.get("AB_MODEL", ""),
                     help="showcase: the model under test (default: the first provider with a key)")
     ap.add_argument("--provider", default="",
