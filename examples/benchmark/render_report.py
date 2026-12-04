@@ -52,7 +52,7 @@ def _e(x) -> str:
     return html.escape(str(x))
 
 
-def _card(r: dict, sc: dict) -> str:
+def _card(r: dict, sc: dict, model: str = "") -> str:
     code = r["step"]
     fig = r.get("saving_pct")
     shown = fig is not None and r.get("held")
@@ -65,7 +65,8 @@ def _card(r: dict, sc: dict) -> str:
     parts = [f'<div class="card"><div class="head"><div><span class="name">{_e(STEP_NAMES.get(code, code))}'
              f'</span><span class="code">{_e(code)}</span></div><div class="fig">{_e(figure)}</div></div>',
              f'<div class="track"><div class="fill" style="width:{width:.1f}%"></div></div>',
-             f'<div class="small">On {_e(sc.get("traffic", ""))}. Setting: <b>{_e(r["label"])}</b>. '
+             f'<div class="small">Measured on <b>{_e(model)}</b>, on {_e(sc.get("traffic", ""))}. '
+             f'Setting: <b>{_e(r["label"])}</b>. '
              f'Acted on <b>{r["acted"]} of {r["requests"]}</b> requests. '
              f'Input tokens {r["direct_prompt"]:,} direct, {r["proxy_prompt"]:,} through the proxy.</div>',
              f'<div class="small" style="margin-top:6px">{verdict} facts lost: <b>{r["facts_lost"]}</b> '
@@ -85,6 +86,19 @@ def _card(r: dict, sc: dict) -> str:
     return "".join(parts)
 
 
+def _model_note(report: dict) -> str:
+    """Say which model the figures hold for, and where the settings were chosen (#233)."""
+    model, chosen_on = report["model"], report.get("settings_chosen_on")
+    text = (f'Every figure here holds for <b>{_e(model)}</b> only. On another model the same '
+            'setting can save a different amount or lose facts, so run it on the model you use.')
+    if chosen_on and chosen_on != model:
+        return (f'<div class="note setup">{text} The settings were chosen on '
+                f'<b>{_e(chosen_on)}</b>, not on this model: a step that lost facts here may keep '
+                'them at a lighter setting. To choose settings for this model, run the search '
+                'stage on it first (<code>--showcase-stage search</code>).</div>')
+    return f'<div class="note">{text}</div>'
+
+
 def render(report: dict) -> str:
     sc = report.get("showcases") or {}
     cost = ""
@@ -99,8 +113,9 @@ def render(report: dict) -> str:
             'answers\' facts. They are best cases: your traffic will see less, and they do not add '
             'up, because steps overlap and no real workload is all one kind. Input tokens are the '
             'provider\'s own billed counts, direct against through the proxy, on the same requests.</div>',
+            _model_note(report),
             "<h2>Per step</h2>"]
-    body += [_card(r, sc.get(r["step"], {})) for r in rows]
+    body += [_card(r, sc.get(r["step"], {}), report["model"]) for r in rows]
     if report.get("chosen"):
         body.append("<h2>Settings chosen on the search items</h2><ul>" + "".join(
             f"<li>{_e(k)}: {_e(v) if v else 'none kept the facts'}</li>"

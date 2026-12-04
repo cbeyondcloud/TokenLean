@@ -298,6 +298,30 @@ def test_a_withheld_figure_is_not_drawn():
     assert "no figure" in page and "figure withheld" in page and "width:0.0%" in page
 
 
+def test_every_figure_names_the_model_it_was_measured_on():
+    """#233: settings frozen on one model lost facts on others, so a figure is only good for
+    the model it came from, and each card says which."""
+    r = _report()
+    r["settings_chosen_on"] = MODEL
+    page = rr.render(r)
+    assert f"Measured on <b>{MODEL}</b>" in page and "holds for" in page
+    assert "chosen on" not in page
+
+
+def test_settings_chosen_on_another_model_are_flagged():
+    r = _report()
+    r["settings_chosen_on"] = "openrouter/other/model"
+    page = rr.render(r)
+    assert "chosen on <b>openrouter/other/model</b>, not on this model" in page
+    assert "--showcase-stage search" in page
+
+
+def test_measure_reports_where_the_frozen_settings_were_chosen():
+    src = (BENCH / "showcase.py").read_text(encoding="utf-8")
+    assert '"settings_chosen_on": choice["proxy"] if stage == "search" else FROZEN_ON' in src
+    assert sc.FROZEN_ON.startswith("openrouter/deepseek/")
+
+
 def test_an_empty_direct_answer_gives_no_figure():
     """A fact can only be lost if the direct answer had it; with nothing to check, a step
     has shown nothing about quality and must not be credited."""
