@@ -493,7 +493,6 @@ def build() -> dict:
             it["id"] = f"{step}-{n:02d}"
             it["step"] = step
             it.setdefault("split", "search" if n < SEARCH else "measure")
-            it.setdefault("max_tokens", 200)
         out[step] = items
     return out
 

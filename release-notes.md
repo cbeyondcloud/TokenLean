@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-03
 
+### The benchmark showcase no longer caps answers at 200 tokens — Bug fix
+Every showcase request carried a 200-token answer limit, which overrode the runner's 1,000. A reasoning
+model spent the whole limit thinking and answered empty, so its answers could not be checked and most
+steps showed no figure. Requests now use the runner's budget. Savings are measured on input tokens, so no
+figure moves up; more answers can now be checked.
+
 ### Agent tool pruning no longer drops a tool it cannot rank — Bug fix
 When an agent sends more tools than `max_tools_per_agent`, G16 keeps the ones whose words match the
 request. It scored them against the whole prompt, so a long system prompt decided the ranking whatever
