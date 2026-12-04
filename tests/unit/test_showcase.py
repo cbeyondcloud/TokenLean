@@ -388,3 +388,11 @@ def test_arms_for_limits_to_named_steps():
     arms = sc.arms_for("search", steps=["G16"])
     assert arms and {s for s, _ in arms} == {"G16"}
     assert {s for s, _ in sc.arms_for("search")} == set(sc.SHOWCASES)
+
+
+def test_items_leave_the_answer_budget_to_the_runner():
+    """Backlog #232: a 200-token cap stamped on every item overrode ANSWER_TOKENS, and a
+    reasoning model spent it all reasoning and answered empty, so no fact could be checked."""
+    for step, items in bs.build().items():
+        assert all("max_tokens" not in it for it in items), step
+    assert sc.ANSWER_TOKENS >= 1000
