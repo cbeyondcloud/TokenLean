@@ -1139,7 +1139,7 @@ Prose→schema compaction (Instructor library) with heuristic fallback. **Off by
 | `skills_similarity_threshold` | `0.7` | ⚠ Min score to inject a skill. Unset = `SKILLS_SIMILARITY_THRESHOLD` (default `0.70`) |
 | `skills_qdrant_enabled` | `true` | How skills are looked up in the tenant's skills collection: `true` = a vector search; `false` = G7's hybrid search and reranker |
 | `summary_model` | `gpt-4o-mini` | Cheap model for history summarisation |
-| `summary_retry_max_tokens` | `2048` | If the summary comes back empty because a reasoning model spent its whole output budget thinking, retry once with this budget (`0` = no retry). If there is still no summary, the history is kept as sent and nothing is saved. Operator-only |
+| `summary_retry_max_tokens` | `2048` | If the summary stops at its length cap (empty because a reasoning model spent the budget thinking, or cut off part way through its notes), retry once with this budget (`0` = no retry). If it is still empty or cut off, the history is kept as sent and nothing is saved. Operator-only |
 | `mem0_enabled` | `false` | Mem0 long-term memory, through the Mem0 platform API. Needs `MEM0_API_URL` (`https://api.mem0.ai` for Mem0's hosted service) and `MEM0_API_KEY`; the first request logs a warning if either is missing or the mem0ai library did not import. See **Mem0 long-term memory** below |
 
 **History compaction.** On a long conversation G10 can replace the oldest part of the history
@@ -1574,7 +1574,7 @@ Related: **`context_editing`** (above) delegates the same job to Anthropic's nat
 | `summary_ttl_seconds` | `3600` | Summary cache TTL, keyed per conversation prefix |
 | `summary_max_turns` | `80` | ⚠ How much of the old span the summariser actually reads. Too low and the *middle* of a long thread never reaches it |
 | `summary_max_tokens` | `400` | Length cap on the summary written back |
-| `summary_retry_max_tokens` | `2048` | One retry with this budget when the summary comes back empty because a reasoning model spent the cap thinking (`0` = no retry); still empty → the span is kept, not replaced |
+| `summary_retry_max_tokens` | `2048` | One retry with this budget when the summary stops at its cap, empty or cut off part way (`0` = no retry); still empty or cut off → the span is kept, not replaced |
 | `summary_max_input_tokens` | `24000` | ⚠ Hard **size** cap on what is sent to the summariser. A message count alone cannot stop an oversized span from exceeding the summariser model's own window (a failed summariser means no compaction at all) |
 | `summary_prefix_lookback` | `12` | How far back to look for a cached summary of an earlier prefix of the same conversation. On a hit only the newer turns are summarised, so a live conversation reuses its summary instead of regenerating it every turn |
 | `metrics_enabled` | `true` | Emit `token_opt_context_budget_compactions_total{tenant_id,rung}` |

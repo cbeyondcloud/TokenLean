@@ -157,6 +157,19 @@ class TestSessionState:
         assert self._session_context(later) == ["[Session context]\nsummary 1"]
         assert len(summarised) == 2
 
+    async def test_an_unusable_summary_never_replaces_the_stored_memory(self, make_ctx):
+        """#241: an empty, cut-off (#239) or unavailable summary used to overwrite what the
+        session remembered, and "[summary unavailable]" was later sent to the model."""
+        redis, summarised = _SessionRedis(), []
+        await self._request(make_ctx, redis, _turns("q1"), summarised)
+        for unusable in ("", "[summary unavailable]"):
+            with patch("middleware.g10_memory._get_redis", return_value=redis),                  patch("middleware.g10_memory._summarise", new=AsyncMock(return_value=unusable)):
+                from middleware.g10_memory import G10Memory
+                ctx = make_ctx(_turns("q2"), params={"x_session_id": "s1"})
+                ctx.config["groups"]["G10_memory"]["sliding_window_turns"] = 50
+                await G10Memory().process_request(ctx)
+            assert json.loads(next(iter(redis.store.values())))["summary"] == "summary 1"
+
     async def test_the_session_counts_the_turns_the_client_sent_not_those_left_after_the_window(
             self, make_ctx):
         redis, summarised = _SessionRedis(), []

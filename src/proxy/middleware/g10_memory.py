@@ -651,6 +651,9 @@ async def _apply_session_state(
 
     history = context + turns
     summary = await _summarise(history, summary_model, ctx) if history else ""
+    if not summary.strip() or summary.strip() == SUMMARY_UNAVAILABLE:
+        # No usable notes this time: what the session already remembered stays (#241).
+        summary = stored_summary
     await redis.set(
         key,
         json.dumps({"summary": summary, "turn_count": len(turns)}),

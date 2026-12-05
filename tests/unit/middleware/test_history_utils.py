@@ -218,3 +218,35 @@ class TestEmptySummaryRetry:
         await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
                               empty_retry_max_tokens=0)
         assert seen == [150]
+
+
+@pytest.mark.asyncio
+class TestCutOffSummary:
+    """#239: notes cut at the cap read like complete notes, so the facts after the cut
+    vanish silently. A cut summary gets the same one retry as an empty one, and is never
+    used if it is still cut."""
+
+    _wire = staticmethod(TestEmptySummaryRetry._wire)
+
+    async def test_cut_off_is_retried_once_with_more_room(self, make_ctx, monkeypatch):
+        seen = []
+        self._wire(monkeypatch, [("- budget $40,000\n- go-live", "length"),
+                                 ("- budget $40,000\n- go-live 3 March", "stop")], seen)
+        out = await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
+                                    max_tokens=400, empty_retry_max_tokens=2048)
+        assert out == "- budget $40,000\n- go-live 3 March" and seen == [400, 2048]
+
+    async def test_still_cut_off_is_not_used(self, make_ctx, monkeypatch):
+        seen = []
+        self._wire(monkeypatch, [("- budget", "length"), ("- budget $40,000\n- go", "length")],
+                   seen)
+        out = await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
+                                    empty_retry_max_tokens=2048)
+        assert out == "" and seen == [150, 2048]
+
+    async def test_cut_off_with_retry_disabled_is_not_used(self, make_ctx, monkeypatch):
+        seen = []
+        self._wire(monkeypatch, [("- budget", "length")], seen)
+        out = await summarise_turns([{"role": "user", "content": "a"}], "m", make_ctx([]),
+                                    empty_retry_max_tokens=0)
+        assert out == "" and seen == [150]

@@ -23,6 +23,13 @@ date changes.
 
 ## 2026-12-05
 
+### A summary cut off at its length limit is no longer used — Bug fix
+A conversation summary that reached its length limit part way through its notes replaced the turns
+anyway, so whatever came after the cut was lost without a word. It is now retried once with more
+room; if it is still cut off, the history is sent as it is and nothing is claimed as saved.
+Session memory also keeps what it already remembered when a new summary cannot be written,
+instead of overwriting it with an empty or "unavailable" one.
+
 ### Conversation summaries keep the exact figures, dates and names — Bug fix
 When history compaction or the context budget replaced old turns with a summary, a figure stated once
 among other text could be lost: asked later for the go-live date, the model said the history did not

@@ -277,11 +277,14 @@ async def summarise_turns(
     all. When the budget is exceeded the OLDEST messages are dropped first, keeping the part
     of the history closest to the live conversation.
 
-    ``empty_retry_max_tokens``: a model that reasons before answering counts its thinking
-    inside ``max_tokens``, so a budget sized for a short summary can be spent entirely on
-    thinking and come back empty (``finish_reason: "length"``). That case is retried once
-    with this larger budget (0 or not above ``max_tokens`` = no retry). An empty result is
-    returned as "" and callers must keep the history they would have replaced.
+    ``empty_retry_max_tokens``: a summary that stops at ``max_tokens``
+    (``finish_reason: "length"``) is retried once with this larger budget (0 or not above
+    ``max_tokens`` = no retry). Two causes: a model that reasons before answering counts its
+    thinking inside ``max_tokens`` and can come back empty, and notes that keep every detail
+    can run past the cap and be cut mid-list, losing whatever came after the cut (#239). A
+    summary that is still empty or still cut after the retry is returned as "" and callers
+    must keep the history they would have replaced: a cut summary cannot be told apart from
+    a complete one by its readers, so using it would drop facts silently.
     """
     if not turns:
         return ""
@@ -361,11 +364,17 @@ async def summarise_turns(
             record_provider_call(ctx, summary_model, response, side=True)
             content = response.choices[0].message.content or ""
             finish = getattr(response.choices[0], "finish_reason", "") or ""
-            if content.strip() or finish != "length":
+            if finish != "length":
                 break
-            logger.info("summary came back empty at %d output tokens (the model's reasoning "
-                        "used the budget); %s", budget,
-                        "retrying once with more room" if budget != budgets[-1] else "giving up")
+            # Stopped at the cap: empty (reasoning spent it) or cut mid-notes (#239).
+            what = "cut off" if content.strip() else "empty"
+            if budget != budgets[-1]:
+                logger.info("summary came back %s at %d output tokens; retrying once with "
+                            "more room", what, budget)
+            else:
+                logger.warning("summary came back %s at %d output tokens; keeping the "
+                               "history as sent", what, budget)
+                content = ""
         return content
     except Exception as exc:
         logger.warning("summarisation failed: %s", exc)
