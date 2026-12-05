@@ -132,7 +132,9 @@ def render(report: dict) -> str:
                 'correct answer must contain. A fact the direct answer had and the proxy\'s '
                 'answer lacks counts against the step; the same request is also sent directly a '
                 'second time, and a step keeps its figure only if it lost no more facts than that '
-                'second direct answer did.</div>')
+                'second direct answer did. A number also counts when the answer gives it in the '
+                'question\'s own words for that field (asked for "the CPU use", "a CPU use of 20" '
+                'counts), for both answers alike.</div>')
     return ("<!doctype html><html lang=en><head><meta charset=utf-8>"
             "<meta name=viewport content='width=device-width,initial-scale=1'>"
             "<title>TokenLean showcase</title><style>" + CSS + "</style></head><body><main>"

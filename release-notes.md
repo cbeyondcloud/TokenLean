@@ -23,6 +23,13 @@ date changes.
 
 ## 2026-12-05
 
+### The benchmark showcase credits a fact given in the question's own words — Bug fix
+Asked for "the CPU use", an answer saying "a CPU use of 20" was scored as dropping the figure, because
+only the data's field name (`cpu_pct 20`) was accepted. A number fact now also counts when the answer
+writes it straight after the question's own words for that field, for the direct and proxy answers
+alike. Re-grading every saved run moved only the structured-pruning step, whose figure is now shown.
+The public A/B benchmark's fact check is unchanged.
+
 ### The benchmark showcase gives each answer 4,000 tokens by default — Enhancement (OSS)
 The showcase's default answer budget rises from 1,000 to 4,000. At 1,000 two reasoning models ran out
 before some answers began, so steps lost facts they kept at 4,000. The budget is a ceiling: providers
