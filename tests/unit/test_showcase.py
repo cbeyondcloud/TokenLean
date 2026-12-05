@@ -327,8 +327,10 @@ def test_answer_budget_can_be_raised_without_moving_default_run_folders():
     is an option, and only a non-default budget changes the run folder (so a rerun at a larger
     budget never reuses calls logged at the smaller one)."""
     src = (BENCH / "showcase.py").read_text(encoding="utf-8")
-    assert '(f"|{ANSWER_TOKENS}" if ANSWER_TOKENS != 1000 else "")' in src
-    assert "showcase_answer_tokens" in src and sc.ANSWER_TOKENS == 1000
+    assert '(f"|{ANSWER_TOKENS}" if ANSWER_TOKENS != LEGACY_KEY_BUDGET else "")' in src
+    assert "showcase_answer_tokens" in src and sc.LEGACY_KEY_BUDGET == 1000
+    # The default is not the legacy budget, so a default run gets a fresh folder.
+    assert sc.ANSWER_TOKENS == 4000 != sc.LEGACY_KEY_BUDGET
     assert "--showcase-answer-tokens" in (BENCH / "run_ab.py").read_text(encoding="utf-8")
 
 

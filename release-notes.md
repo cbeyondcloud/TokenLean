@@ -21,6 +21,15 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-05
+
+### The benchmark showcase gives each answer 4,000 tokens by default — Enhancement (OSS)
+The showcase's default answer budget rises from 1,000 to 4,000. At 1,000 two reasoning models ran out
+before some answers began, so steps lost facts they kept at 4,000. The budget is a ceiling: providers
+bill only the tokens a model writes. Runs at the new default write to new run folders, so no call
+logged at 1,000 is reused.
+- **OSS:** `examples/benchmark/showcase.py`.
+
 ## 2026-12-04
 
 ### The benchmark showcase takes a larger answer budget for reasoning models — Enhancement (OSS)

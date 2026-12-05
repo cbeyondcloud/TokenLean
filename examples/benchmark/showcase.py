@@ -51,7 +51,12 @@ STAGES = ("search", "measure", "quick")
 QUICK = 6
 # Room for the answer: some models reason before answering and would otherwise return
 # nothing, which leaves no facts to check.
-ANSWER_TOKENS = 1000
+# Answer budget per request. 4,000 since 2026-12-05 (#234): at 1,000 two reasoning models ran out
+# before 7 answers began. A budget is a ceiling; providers bill only the tokens written.
+ANSWER_TOKENS = 4000
+# Runs before #234 were keyed without the budget, all at 1,000. Every other budget is in the key,
+# so a run never reuses calls logged at a different budget.
+LEGACY_KEY_BUDGET = 1000
 AGENT_LOOP_ROUNDS = 2
 EXIT_OK, EXIT_SPEND, EXIT_INCOMPLETE = 0, 3, 5
 OUTPUT_TOKENS = 120          # estimate per call, for the cost preview
@@ -529,7 +534,7 @@ def run(args, prices: dict, env: dict) -> int:
 
     folder = Path(args.run_dir) if args.run_dir else RUN_BASE / (
         f"{stage}-" + hashlib.sha256((f"{stage}|{choice['proxy']}|{data_hash}|{json.dumps(plan)}"
-                                      + (f"|{ANSWER_TOKENS}" if ANSWER_TOKENS != 1000 else "")
+                                      + (f"|{ANSWER_TOKENS}" if ANSWER_TOKENS != LEGACY_KEY_BUDGET else "")
                                       ).encode()).hexdigest()[:10])
     folder.mkdir(parents=True, exist_ok=True)
     log_path = folder / "calls.jsonl"
