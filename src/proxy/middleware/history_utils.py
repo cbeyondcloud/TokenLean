@@ -45,6 +45,21 @@ DEFAULT_WINDOW_SUMMARY_INPUT_TOKENS = 8000
 DEFAULT_SUMMARY_RETRY_MAX_TOKENS = 2048
 SUMMARY_UNAVAILABLE = "[summary unavailable]"
 
+# The instruction the summariser gets. Its notes replace the turns they cover, so a figure,
+# date or name it leaves out is gone for every later question (#237: "3-4 compact sentences"
+# dropped a go-live date stated once among filler). It asks for every specific detail kept
+# verbatim and puts no sentence count on the notes; their length is bounded by the caller's
+# ``max_tokens`` only. Details come FIRST: notes that try to keep every sentence run past a
+# 400-token cap and are cut, and the cut fell on the go-live date; listed first, the
+# details survive the cut and only the filler is lost.
+SUMMARY_PROMPT = (
+    "Write notes that will replace the conversation history below; later questions will be "
+    "answered from your notes alone. First list every specific detail exactly as written, each "
+    "with what it refers to: numbers, amounts, dates, names, identifiers, file paths. Then the "
+    "decisions and open questions. Then, only if room remains, one line on everything else. "
+    "Short bullet points."
+)
+
 
 def safe_window_split(turns: List[Dict], keep: int) -> int:
     """Index at which to split ``turns`` into (summarised-old, kept-recent) so the
@@ -225,6 +240,18 @@ def _fit_turns_to_budget(
     return turns[start:]
 
 
+def _merge_call_params(base: Dict, extra: Dict) -> Dict:
+    """``base`` with ``extra`` added; a key holding a dict in both (``extra_body``) is merged
+    one level down, so routing params from ``build_call`` are never replaced."""
+    out = dict(base or {})
+    for key, value in (extra or {}).items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = {**out[key], **value}
+        else:
+            out.setdefault(key, value)
+    return out
+
+
 async def summarise_turns(
     turns: List[Dict],
     summary_model: str,
@@ -286,6 +313,10 @@ async def summarise_turns(
             get_provider_entry(summary_model, ctx.config.get("providers", [])) or {},
             provider_key,
         )
+        # A summary needs no thinking; on a model that reasons by default the thinking can
+        # spend the whole budget and leave the summary empty (#237), so ask for none.
+        _call_kwargs = _merge_call_params(_call_kwargs,
+                                          summary_adapter.no_reasoning_params(ctx.config))
         # This is a real provider call made inside the request pipeline; count its
         # wall-time as LLM (not proxy) time so the SLA latency split stays honest.
         budgets = [max_tokens]
@@ -301,10 +332,7 @@ async def summarise_turns(
                     messages=[
                         {
                             "role": "user",
-                            "content": (
-                                f"Summarise this conversation history in 3-4 compact sentences. "
-                                f"Preserve key facts, decisions, and context:\n\n{text}"
-                            ),
+                            "content": f"{SUMMARY_PROMPT}\n\n{text}",
                         }
                     ],
                     **_call_kwargs,

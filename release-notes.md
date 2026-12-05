@@ -23,6 +23,22 @@ date changes.
 
 ## 2026-12-05
 
+### Conversation summaries keep the exact figures, dates and names — Bug fix
+When history compaction or the context budget replaced old turns with a summary, a figure stated once
+among other text could be lost: asked later for the go-live date, the model said the history did not
+contain it. Two causes. On a model that reasons by default, the summary call's thinking used the whole
+budget and the summary came back empty; summary calls now ask the provider for no reasoning (a new
+`providers[].no_reasoning_params`, set for OpenRouter in the template; never applied to the caller's
+own requests). And the summariser was asked for "3-4 compact sentences"; it now lists every number,
+amount, date, name and identifier exactly as written first, so a summary cut at its token cap loses
+filler, not figures. On the benchmark showcase, budget-aware compaction now keeps the facts on DeepSeek
+(63.6% saved, was 47.6%) and Qwen (64.0%, was losing facts).
+
+### The benchmark showcase starts every step from a clean cache — Bug fix
+Only the answer-cache step's tenant was cleared before it ran, so a re-run within an hour reused the
+conversation summaries the previous run had stored, written by the previous run's code, and measured
+those instead of the code under test. Every step's tenant is now cleared before it runs.
+
 ### The benchmark showcase credits a fact given in the question's own words — Bug fix
 Asked for "the CPU use", an answer saying "a CPU use of 20" was scored as dropping the figure, because
 only the data's field name (`cpu_pct 20`) was accepted. A number fact now also counts when the answer

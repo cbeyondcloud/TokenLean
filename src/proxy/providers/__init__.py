@@ -338,6 +338,33 @@ class ProviderAdapter(ABC):
         override = self._configured_default_reasoning_effort(config)
         return override if override is not None else REASONING_OFF
 
+    def no_reasoning_params(self, config: Optional[Dict] = None) -> Dict:
+        """Params that ask this provider NOT to reason, for the proxy's own side calls.
+
+        Used by calls the proxy makes for itself (conversation summaries), never by the
+        caller's request: a summary needs no thinking, and on a model that reasons by
+        default the thinking can spend the whole output budget and leave the summary empty
+        (backlog #237). Unlike ``map_reasoning_effort("off")``, which means "do not opt in"
+        and so sends nothing, this states "off" explicitly where the endpoint needs it.
+
+        A provider entry may give the exact params, merged into the call as written
+        (OpenRouter, where omitting the parameter leaves reasoning on)::
+
+            providers:
+              - name: openrouter
+                no_reasoning_params: {extra_body: {reasoning: {enabled: false}}}
+
+        Without it, the adapter's own ``off`` mapping (Gemini ``thinking_budget: 0``,
+        Anthropic and OpenAI nothing). Never raises: anything malformed reads as {}.
+        """
+        configured = self._provider_entry(config).get("no_reasoning_params")
+        if isinstance(configured, dict):
+            return dict(configured)
+        try:
+            return dict(self.map_reasoning_effort(REASONING_OFF, config or {}) or {})
+        except Exception:
+            return {}
+
     def _configured_default_reasoning_effort(self, config: Optional[Dict]) -> Optional[str]:
         """``providers[].default_reasoning_effort`` when set to a recognised tier, else None.
 
