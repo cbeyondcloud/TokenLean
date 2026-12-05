@@ -504,6 +504,8 @@ def run(args, prices: dict, env: dict) -> int:
     except (OSError, ValueError, KeyError) as exc:
         return ab._fail(f"showcase data: {exc}")
     rate = price_of(choice["proxy"], prices)
+    global ANSWER_TOKENS
+    ANSWER_TOKENS = getattr(args, "showcase_answer_tokens", 0) or ANSWER_TOKENS
     only = [x.strip().upper() for x in (getattr(args, "showcase_steps", "") or "").split(",") if x.strip()]
     unknown = [x for x in only if x not in SHOWCASES]
     if unknown:
@@ -526,8 +528,9 @@ def run(args, prices: dict, env: dict) -> int:
         return EXIT_OK
 
     folder = Path(args.run_dir) if args.run_dir else RUN_BASE / (
-        f"{stage}-" + hashlib.sha256(f"{stage}|{choice['proxy']}|{data_hash}|"
-                                     f"{json.dumps(plan)}".encode()).hexdigest()[:10])
+        f"{stage}-" + hashlib.sha256((f"{stage}|{choice['proxy']}|{data_hash}|{json.dumps(plan)}"
+                                      + (f"|{ANSWER_TOKENS}" if ANSWER_TOKENS != 1000 else "")
+                                      ).encode()).hexdigest()[:10])
     folder.mkdir(parents=True, exist_ok=True)
     log_path = folder / "calls.jsonl"
     calls = load_calls(log_path)
@@ -614,6 +617,7 @@ def run(args, prices: dict, env: dict) -> int:
 
     rows = [summarise(step, label, per_step[step], calls, rate) for step, label in steps_run]
     report = {"stage": stage, "model": choice["proxy"], "provider": choice["provider"],
+              "answer_tokens": ANSWER_TOKENS,
               "priced": rate is not None, "data_hash": data_hash, "folder": str(folder),
               "date": time.strftime("%Y-%m-%d"), "rows": rows,
               "chosen": choose(rows) if stage == "search" else None,
