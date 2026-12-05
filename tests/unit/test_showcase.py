@@ -334,6 +334,37 @@ def test_answer_budget_can_be_raised_without_moving_default_run_folders():
     assert "--showcase-answer-tokens" in (BENCH / "run_ab.py").read_text(encoding="utf-8")
 
 
+_CPU_ITEM = {"messages": [{"role": "user", "content": "What is the CPU use, status and version of web-24?"}],
+             "expected_facts": [["20%", "cpu_pct 20", "cpu_pct of 20", "20 percent"], "ok", "4.2.16"]}
+
+
+def test_a_fact_in_the_questions_own_wording_is_not_lost():
+    """#235: the question asks for "the CPU use"; "a CPU use of 20" gives the fact."""
+    d = {"content": 'web-24 has cpu_pct 20, status "ok", and version "4.2.16".'}
+    p = {"content": 'web-24 has a CPU use of 20, status "ok", and version 4.2.16.'}
+    assert sc.lost_facts(_CPU_ITEM, d, p) == 0
+
+
+def test_question_wording_does_not_accept_a_different_number_or_field():
+    d = {"content": 'web-24 has cpu_pct 20, status "ok", and version "4.2.16".'}
+    for wrong in ("a CPU use of 205", "a CPU use of 20.5", "status of 20 and CPU use of 30",
+                  "uptime of 20"):
+        assert sc.lost_facts(_CPU_ITEM, d, {"content": wrong + ', status "ok", version 4.2.16'}) == 1, wrong
+
+
+def test_question_wording_applies_to_both_arms():
+    """The direct answer in the question's wording is credited too, so a proxy answer that
+    lacks the number still counts as a loss."""
+    d = {"content": 'a CPU use of 20, status "ok", version 4.2.16'}
+    assert sc.lost_facts(_CPU_ITEM, d, {"content": 'status "ok", version 4.2.16'}) == 1
+
+
+def test_the_rule_is_showcase_only():
+    """check_facts is shared with the public A/B benchmark; the widening must not reach it."""
+    import run_benchmark as rb
+    assert not rb.check_facts("a CPU use of 20", [["20%", "cpu_pct 20"]])["passed"]
+
+
 def test_an_empty_direct_answer_gives_no_figure():
     """A fact can only be lost if the direct answer had it; with nothing to check, a step
     has shown nothing about quality and must not be credited."""

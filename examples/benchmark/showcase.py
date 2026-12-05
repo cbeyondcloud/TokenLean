@@ -350,6 +350,62 @@ def arms_for(stage: str, frozen: dict | None = None, steps=None) -> list:
 # --------------------------------------------------------------------------- #
 # Grading
 # --------------------------------------------------------------------------- #
+_NUM = re.compile(r"\d+(?:[.,]\d+)*")
+_WORD = re.compile(r"[a-z]+")
+_LINK = r"\s*(?:of|is|was|at|:|=)?\s*"
+# Words that join a field to its value; never evidence that two phrases name the same field.
+_JOINERS = {"a", "an", "and", "at", "by", "for", "in", "is", "of", "on", "the", "to", "was", "with"}
+
+
+def _question(item: dict) -> str:
+    for m in reversed(item.get("messages") or []):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            return m["content"]
+    return ""
+
+
+def _in_question_wording(item: dict, answer: str) -> dict:
+    """{fact index: matched text} for number facts the answer gives in the question's own
+    wording (#235).
+
+    A fact listed as variants of one number ("20%", "cpu_pct 20", ...) also counts when the
+    answer writes that number straight after the words the question used for the field
+    ("What is the CPU use ..." -> "a CPU use of 20"). Those words must share a word with the
+    fact's own variants, so the number has to be attached to that field, not another."""
+    q_words = _WORD.findall(_question(item).lower())
+    text = (answer or "").lower()
+    found = {}
+    for i, fact in enumerate(item.get("expected_facts") or []):
+        if not isinstance(fact, (list, tuple)) or not fact:
+            continue
+        nums = set.intersection(*(set(_NUM.findall(str(v))) for v in fact))
+        field = {w for v in fact for w in _WORD.findall(str(v).lower().replace("_", " "))} - _JOINERS
+        if len(nums) != 1 or not field:
+            continue
+        num = re.escape(next(iter(nums)))
+        for size in (3, 2, 1):
+            for k in range(len(q_words) - size + 1):
+                gram = q_words[k:k + size]
+                if i in found or not field & set(gram):
+                    continue
+                pat = r"\b" + r"\s+".join(map(re.escape, gram)) + _LINK + num + r"(?![\d.,]*\d)"
+                m = re.search(pat, text)
+                if m:
+                    found[i] = m.group(0)
+    return found
+
+
+def _graded_facts(item: dict, *answers: str) -> dict:
+    """The item, with each number fact that an answer gives in the question's own wording
+    widened to accept that wording. The same rule applies to both arms."""
+    facts = [list(f) if isinstance(f, (list, tuple)) else f for f in item.get("expected_facts") or []]
+    for ans in answers:
+        for i, said in _in_question_wording(item, ans).items():
+            if said not in facts[i]:
+                facts[i].append(said)
+    return dict(item, expected_facts=facts)
+
+
 def lost_facts(item: dict, reference: dict, other: dict) -> int:
     """How many facts ``reference`` had that ``other`` lacks (tool: the expected tool)."""
     if item.get("expected_tool"):
@@ -357,7 +413,8 @@ def lost_facts(item: dict, reference: dict, other: dict) -> int:
         had = want in _tool_names(reference)
         return int(had and want not in _tool_names(other))
     from run_ab import relative_facts_gate
-    g = relative_facts_gate(item, reference.get("content") or "", other.get("content") or "")
+    ref, oth = reference.get("content") or "", other.get("content") or ""
+    g = relative_facts_gate(_graded_facts(item, ref, oth), ref, oth)
     return len(g.get("regressed") or []) if g.get("graded") else 0
 
 
