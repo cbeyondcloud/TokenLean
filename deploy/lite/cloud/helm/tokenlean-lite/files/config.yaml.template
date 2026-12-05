@@ -383,6 +383,14 @@ providers:
   - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free   # Nemotron 3 Ultra (free)
   model_prefixes:
   - openrouter/
+  # How the proxy's own summary calls (history compaction, context budget) ask for no
+  # reasoning. OpenRouter keeps a model's default reasoning on unless told otherwise, and that
+  # reasoning can spend the whole summary budget and return an empty summary. Never applied
+  # to the caller's own requests.
+  no_reasoning_params:
+    extra_body:
+      reasoning:
+        enabled: false
 # OpenCode Zen — curated OpenAI-compatible gateway (config-only, generic adapter). Send models
 # as "opencode/<model>" e.g. opencode/deepseek-v4-pro; the "opencode/" prefix is stripped before
 # the upstream call. Key via LLM_KEY_OPENCODE.

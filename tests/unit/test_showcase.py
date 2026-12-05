@@ -463,3 +463,17 @@ def test_items_leave_the_answer_budget_to_the_runner():
     for step, items in bs.build().items():
         assert all("max_tokens" not in it for it in items), step
     assert sc.ANSWER_TOKENS >= 1000
+
+
+def test_every_arm_starts_from_a_flushed_tenant():
+    """#240: only G05's tenant was flushed, so G26 reused hour-old summaries from an earlier
+    run (written by older code) and the run measured them instead of the code under test."""
+    import inspect
+    src = inspect.getsource(sc.run)
+    before_arm = src[:src.index('kind = f"{step}:{label}"')]
+    call = before_arm.rindex("flush_tenant(tenant)")
+    indent = call - before_arm.rindex("\n", 0, call) - 1
+    kind_at = src.index('kind = f"{step}:{label}"')
+    kind_indent = kind_at - src.rindex("\n", 0, kind_at) - 1
+    # same block as the arm itself, so not under an `if step == ...`
+    assert indent == kind_indent

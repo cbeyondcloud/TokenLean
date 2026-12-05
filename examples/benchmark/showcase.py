@@ -653,8 +653,10 @@ def run(args, prices: dict, env: dict) -> int:
             incomplete.append(f"{step}:{label}: {problem}")
             continue
         print(f"  {step} {label:<28} {len(items)} requests ({s.traffic})", flush=True)
-        if step == "G05":
-            flush_tenant(tenant)
+        # Every arm starts cold: steps keep tenant state between requests (answers, compression
+        # results, summaries, stored blocks), and an earlier run's state would otherwise be
+        # served into this one (#240: G26 reused hour-old summaries written by older code).
+        flush_tenant(tenant)
         kind = f"{step}:{label}"
         direct_jobs = [lambda it=it, k=k: send(k, it, lambda: _direct(choice, it, env))
                        for k in ("direct", "direct2") for it in items]
