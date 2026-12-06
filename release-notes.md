@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-06
 
+### The benchmark README explains how to read the showcase — Enhancement (OSS)
+The benchmark README and `run_ab.md` now document `--showcase`: what each card means, that a figure
+holds for the model it was measured on, what a free model's rate limit does to the evidence, the
+answer budget for reasoning models, and the extra time of a first run.
+- **OSS:** `examples/benchmark/README.md`, `examples/benchmark/run_ab.md`.
+
 ### The benchmark waits for the compression sidecar before it starts — Bug fix
 - On a fresh clone the sidecar downloads and loads its model on first start. The launchers waited for the proxy only, so the first steps ran with compression refused and showed a smaller saving (6.3% against 12.5% on one quick run).
 - Both launchers now wait for the sidecar's own health check, which answers only once its model is loaded, and stop with a clear message if it is not ready in about five minutes.

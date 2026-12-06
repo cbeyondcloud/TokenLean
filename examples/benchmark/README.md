@@ -35,6 +35,22 @@ mix will save less. For what a default install saves on recorded real agent sess
 `--steps` below. How it works: [showcase.py](showcase.py); the data: [showcase/](showcase/)
 (written in-house, seeded, see [DATA_LICENSES.md](DATA_LICENSES.md)).
 
+How to read what it prints:
+
+- **A figure holds for the model it was measured on.** Each card names its model, and a run on a
+  model other than the one the settings were chosen on is flagged: a setting that kept every fact
+  on one model can lose some on another.
+- **A step with no figure says why** ("needs your setup", "no setting kept the facts", or the
+  facts lost). A figure is never shown for answers that lost a fact the direct answer had.
+- **Free models make weaker evidence.** A free tier answers only a few requests a minute
+  (OpenRouter's free models: 20), so some calls, summary calls included, are refused and the steps
+  that make them look worse; with six requests per step on `--quick` a result can flip between
+  runs. For a figure you would quote, use a cheap paid model without `--quick`.
+- **Reasoning models** get a 4,000-token answer budget by default, because they spend part of it
+  thinking; `--showcase-answer-tokens` changes it.
+- **The first run is slower:** it builds the images and the compression sidecar downloads its model
+  (the launcher waits for it). Later runs reuse both.
+
 ## Quick start — steps to run
 
 Run everything **from the repo root**. The launcher checks prerequisites, starts
