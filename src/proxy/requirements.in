@@ -36,7 +36,7 @@ jsonschema>=4.20.0                           # MIT — G11 output JSON-schema va
 # never satisfy an upstream cap by downgrading to a vulnerable release. On 2026-11-17 a
 # plain upgrade moved filelock 4.2.4 -> 3.32.7 (litellm >=1.104 capped it <4) and left
 # pillow on 12.3 (fastembed 0.8 capped it <13), both with open advisories.
-filelock>=4.2.1                              # MIT — Dependabot filelock advisories, patched in 4.2.1
+filelock>=4.3.0                              # MIT — Dependabot filelock advisories, patched in 4.2.1
 pillow>=13.0.0                               # MIT-CMU — Dependabot pillow advisories (incl. critical), patched in 13.0.0
 pyasn1>=0.6.5                                # BSD-2-Clause — GHSA-2qm8-x737-gmw5 et al., patched in 0.6.5
 opentelemetry-api>=1.45.2                    # Apache-2.0 — GHSA-mf5v-w3w3-f6cg, patched in 1.45.2
