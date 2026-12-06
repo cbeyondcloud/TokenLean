@@ -79,3 +79,14 @@ def test_the_launcher_fills_logins_before_compose_and_previews_without_docker(la
     docker_check = text.index("Docker daemon not running")
     guard = "if (-not $dryRun) {" if launcher == "run.ps1" else 'if [ "$DRY_RUN" = 0 ]; then'
     assert 0 <= text.rfind(guard, 0, docker_check)
+
+
+@pytest.mark.parametrize("launcher", ["run.sh", "run.ps1"])
+def test_the_launcher_waits_for_the_compression_sidecar_before_the_run(launcher):
+    """#246: the sidecar's /health answers only after its model has loaded."""
+    text = (BENCH / launcher).read_text(encoding="utf-8")
+    wait = text.index("localhost:8080/health")
+    assert text.index("localhost:4000/health") < wait
+    assert "docker compose logs llmlingua" in text
+    app = (ROOT / "src" / "llmlingua-sidecar" / "app.py").read_text(encoding="utf-8")
+    assert "lifespan=_lifespan" in app and "await asyncio.to_thread(_get_compressor)" in app
