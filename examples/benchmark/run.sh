@@ -122,15 +122,22 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
 done
 export AB_PROVIDERS
 
+DRY_RUN=0
+if [ -n "$PIN_PROFILE" ]; then
+  for a in ${ARGS[@]+"${ARGS[@]}"}; do [ "$a" = "--dry-run-cost" ] && DRY_RUN=1; done
+fi
+
 # 1. Docker present + running ---------------------------------------------------
-command -v docker >/dev/null 2>&1 || die "Docker not found. Install Docker and retry."
-docker info >/dev/null 2>&1       || die "Docker daemon not running. Start it and retry."
+if [ "$DRY_RUN" = 0 ]; then
+  command -v docker >/dev/null 2>&1 || die "Docker not found. Install Docker and retry."
+  docker info >/dev/null 2>&1       || die "Docker daemon not running. Start it and retry."
+fi
 
 # The compose files the running proxy was started from. `up`/`build` with the base file
 # alone would replace a commercial-stack proxy (docker-compose.commercial.yml) with the
 # OSS image. `restart` and `exec` need no files: they act on the running containers.
 COMPOSE_FILES=(-f docker-compose.yml)
-case "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' token-opt-proxy 2>/dev/null)" in
+case "$([ "$DRY_RUN" = 1 ] || docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' token-opt-proxy 2>/dev/null)" in
   *docker-compose.commercial.yml*)
     if [ -f docker-compose.commercial.yml ]; then
       COMPOSE_FILES+=(-f docker-compose.commercial.yml)
@@ -162,6 +169,31 @@ if [ "$SHOWCASE" = 1 ]; then
 else
   [ -n "$openai" ] || die "LLM_KEY_OPENAI is empty in .env - the proxy needs it for real OpenAI calls. Set LLM_KEY_OPENAI=sk-... (you can reuse your OPENAI_API_KEY value)."
 fi
+
+# The showcase's model under test: --model, else the first provider key in .env.
+if [ "$SHOWCASE" = 1 ]; then
+  while IFS='=' read -r _name _value; do
+    _name="$(printf '%s' "$_name" | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/[[:space:]]*$//')"
+    case "$_name" in LLM_KEY_*) export "$_name=$(printf '%s' "$_value" | tr -d '\r' | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')" ;; esac
+  done < .env
+  SHOW_MODEL="$(python examples/benchmark/showcase.py which-model ${USER_MODEL:+--model "$USER_MODEL"})" \
+    || die "could not choose a model: $SHOW_MODEL"
+  info "model under test: $SHOW_MODEL"
+  STAGE=measure; [ "$QUICK" = 1 ] && STAGE=quick
+  STEP_ARGS=(--workload showcase --showcase-stage "$STAGE" --model "$SHOW_MODEL" --max-spend 3)
+elif [ -n "$PIN_PROFILE" ]; then
+  STEP_ARGS=(--workload steps ${STEP_ARGS[@]+"${STEP_ARGS[@]}"})
+fi
+
+# A cost preview sends nothing, so it needs no Docker, no stack and no proxy key.
+if [ "$DRY_RUN" = 1 ]; then
+  rc=0
+  python examples/benchmark/run_ab.py ${STEP_ARGS[@]+"${STEP_ARGS[@]}"} ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+  exit "$rc"
+fi
+
+# The local stack's own logins: a fresh clone's .env has none and compose will not start.
+python examples/benchmark/fill_logins.py .env || die "could not write the local stack passwords into .env"
 
 # 4. Proxy API key: env $PROXY_API_KEY -> .env PROXY_API_KEY= -> .env
 #    ROI_PROXY_API_KEY_* -> generate (first run). Set PROXY_API_KEY=tok-... in .env
@@ -245,17 +277,7 @@ if [ "$PIN_CONFIG" = 1 ]; then
   info "pinning benchmark config (enabling G01/G05/G06/G08/G19/G22; disabling G28 CCR)..."
   PINNED=1   # before the write: a half-written pin must still be restored on exit
   MODEL_ARGS=()
-  if [ "$SHOWCASE" = 1 ]; then
-    # The model under test: --model, else the first provider key in .env.
-    while IFS='=' read -r _name _value; do
-      _name="$(printf '%s' "$_name" | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/[[:space:]]*$//')"
-      case "$_name" in LLM_KEY_*) export "$_name=$(printf '%s' "$_value" | tr -d '\r' | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')" ;; esac
-    done < .env
-    SHOW_MODEL="$(python examples/benchmark/showcase.py which-model ${USER_MODEL:+--model "$USER_MODEL"})" \
-      || die "could not choose a model: $SHOW_MODEL"
-    info "model under test: $SHOW_MODEL"
-    MODEL_ARGS=(--model "$SHOW_MODEL")
-  fi
+  if [ "$SHOWCASE" = 1 ]; then MODEL_ARGS=(--model "$SHOW_MODEL"); fi
   python examples/benchmark/pin_config.py --operator-config "$ORIG_BACKUP" --providers "$AB_PROVIDERS" \
     ${PIN_PROFILE:+--profile "$PIN_PROFILE"} ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
     || die "failed to generate pinned benchmark config."
@@ -367,12 +389,6 @@ fi
 # The exit status is captured explicitly and handed to the EXIT trap, which restores the
 # config and then exits with it - a failed or incomplete run must never read as success.
 rc=0
-if [ "$SHOWCASE" = 1 ]; then
-  STAGE=measure; [ "$QUICK" = 1 ] && STAGE=quick
-  STEP_ARGS=(--workload showcase --showcase-stage "$STAGE" --model "$SHOW_MODEL" --max-spend 3)
-elif [ -n "$PIN_PROFILE" ]; then
-  STEP_ARGS=(--workload steps ${STEP_ARGS[@]+"${STEP_ARGS[@]}"})
-fi
 "${RUNNER[@]}" --api-key "$key" --tenant "$BENCH_TENANT" \
   --sidecar-url "http://localhost:8080/compress" ${STEP_ARGS[@]+"${STEP_ARGS[@]}"} \
   ${ARGS[@]+"${ARGS[@]}"} || rc=$?

@@ -21,6 +21,14 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-06
+
+### A fresh clone can run the benchmark from its README — Bug fix
+Following the benchmark README on a new clone failed at startup, because the local stack's own
+passwords were empty in `.env` and nothing the README mentions generates them. The launchers now
+write random ones into `.env` (values you already set are kept). Asking for a cost preview with
+`--dry-run-cost` now just prints the bill: it no longer builds or starts the stack first.
+
 ## 2026-12-05
 
 ### A summary cut off at its length limit is no longer used — Bug fix
