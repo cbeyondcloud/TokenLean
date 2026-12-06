@@ -394,6 +394,27 @@ compression on or off, coding differences could not be told apart from chance; t
 certify 0 as free of quality effects at this sample size. Long chat had too few graded requests
 to settle either way.
 
+### Each step at its best (`--workload showcase`)
+
+Per step, a small set of requests written for it (`showcase/<step>.jsonl`, in-house, seeded; see
+`DATA_LICENSES.md`), once direct and once through a tenant with only that step on, at the setting
+chosen from a short grid on a separate search split and frozen before the measure split runs
+([`showcase.py`](showcase.py)). Answers are graded by their gold facts, the same relative rule as
+the other workloads: a step whose answers lose a fact the direct answer kept shows no figure.
+Steps that need your setup (a rule, a tool registry, a small window) are labelled, and steps whose
+saving depends on traffic (cache repeat rate, bypass share) are shown at several rates.
+
+```powershell
+.\examples\benchmark\run.ps1 --showcase --dry-run-cost   # the bill, nothing sent, no Docker
+.\examples\benchmark\run.ps1 --showcase --quick          # 6 requests per step
+.\examples\benchmark\run.ps1 --showcase                  # every measure request, then report.html
+```
+
+`--model provider/model` picks the model (default: the first provider with a key in `.env`);
+`--showcase-steps G05,G16` runs only those; `--showcase-answer-tokens` sets the answer budget
+(default 4,000). Best cases on purpose, never blended and never added together; what a default
+install saves on real sessions is the `--steps` run below.
+
 ### Savings per step and blended (`--workload steps`)
 
 The recorded sessions above, replayed once direct and once per **arm**. Each arm is a tenant of the
@@ -550,6 +571,10 @@ All three are gitignored (the harness + built dataset ship; per-run outputs do n
 | `--workers` | `4` | `trajectories`: sessions replayed in parallel |
 | `--run-dir` | `temp/trajectory_run/` | `trajectories`: resumable run log and results |
 | `--report-only` | off | `trajectories`: no calls; rebuild the results from the run log |
+| `--showcase-stage` | `measure` | `showcase`: `search` · `measure` · `quick` |
+| `--showcase-steps` | all | `showcase`: comma list of steps to run |
+| `--showcase-answer-tokens` | `4000` | `showcase`: answer budget per request |
+| `--model` / `--provider` | first provider with a key | `showcase`: the model under test and its provider |
 
 ---
 
