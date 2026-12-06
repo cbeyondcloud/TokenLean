@@ -292,6 +292,15 @@ try {
         if (-not (Wait-ProxyHealthy 40)) { Die "proxy did not become healthy after pinning config. Check: docker compose logs proxy" }
     }
     if ($pinned) { Info "proxy healthy (pinned benchmark config active)" } else { Info "proxy healthy" }
+    # The compression sidecar loads its model before it serves, so /health answers only when it
+    # is ready; a new volume downloads the model first. Without this wait the first steps run
+    # with compression refused (#246).
+    Info "waiting for the compression sidecar (loads its model on first start)..."
+    $sidecarOk = $false
+    for ($i = 0; $i -lt 100 -and -not $sidecarOk; $i++) {
+        try { $sidecarOk = (Invoke-WebRequest -Uri "http://localhost:8080/health" -TimeoutSec 3 -UseBasicParsing).StatusCode -eq 200 } catch { Start-Sleep -Seconds 3 }
+    }
+    if (-not $sidecarOk) { Die "compression sidecar not ready in ~5min. Check: docker compose logs llmlingua" }
 
     # 6. Clear the RUN's tenant prior-run keys (only its own data) -----------------
     # Flush the tenant the run ACTUALLY executes under, not the X-Tenant-ID label. An

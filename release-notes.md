@@ -23,6 +23,10 @@ date changes.
 
 ## 2026-12-06
 
+### The benchmark waits for the compression sidecar before it starts — Bug fix
+- On a fresh clone the sidecar downloads and loads its model on first start. The launchers waited for the proxy only, so the first steps ran with compression refused and showed a smaller saving (6.3% against 12.5% on one quick run).
+- Both launchers now wait for the sidecar's own health check, which answers only once its model is loaded, and stop with a clear message if it is not ready in about five minutes.
+
 ### A fresh clone can run the benchmark from its README — Bug fix
 Following the benchmark README on a new clone failed at startup, because the local stack's own
 passwords were empty in `.env` and nothing the README mentions generates them. The launchers now

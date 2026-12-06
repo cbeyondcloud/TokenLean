@@ -308,6 +308,15 @@ if [ "$PINNED" = 1 ] && [ -n "$before" ] && [ "$before" = "$after" ]; then
   wait_healthy 40 || die "proxy did not become healthy after pinning config. Check: docker compose logs proxy"
 fi
 if [ "$PINNED" = 1 ]; then info "proxy healthy (pinned benchmark config active)"; else info "proxy healthy"; fi
+# The compression sidecar loads its model before it serves, so /health answers only when it
+# is ready; a new volume downloads the model first. Without this wait the first steps run
+# with compression refused (#246).
+info "waiting for the compression sidecar (loads its model on first start)..."
+sidecar_ok=0
+for _ in $(seq 1 100); do
+  if curl -fsS http://localhost:8080/health >/dev/null 2>&1; then sidecar_ok=1; break; fi; sleep 3
+done
+[ "$sidecar_ok" = 1 ] || die "compression sidecar not ready in ~5min. Check: docker compose logs llmlingua"
 
 # 6. Clear the RUN's tenant prior-run keys (only its own data) -----------------
 # The flush must target the tenant the run ACTUALLY executes under, not the label
