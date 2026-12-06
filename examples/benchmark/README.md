@@ -20,6 +20,9 @@ vs `final_tokens_sent`), plus a config-priced cost estimate and an automated qua
 ./examples/benchmark/run.sh --showcase --quick       # Linux / macOS
 ```
 
+On a fresh clone the launcher writes the local stack's own random passwords into `.env`;
+your provider key is the only thing you add. `--dry-run-cost` needs no Docker.
+
 Each proxy step runs on a few requests written for it (long pasted documents for prompt
 compression, repeated questions for the answer cache, a 40-tool agent for tool loading, ...),
 once directly to your provider and once through the proxy with only that step on. It ends by

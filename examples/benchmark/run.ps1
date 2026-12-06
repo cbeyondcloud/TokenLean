@@ -109,10 +109,14 @@ for ($i = 0; $i -lt $passArgs.Count; $i++) {
     elseif ($passArgs[$i] -like "--providers=*") { $abProviders = $passArgs[$i].Substring(12) }
 }
 
+$dryRun = [bool]($pinProfile -and ($passArgs -contains "--dry-run-cost"))
+
 # 1. Docker present + running ---------------------------------------------------
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Die "Docker not found. Install Docker Desktop and retry." }
-docker info *> $null
-if ($LASTEXITCODE -ne 0) { Die "Docker daemon not running. Start Docker Desktop and retry." }
+if (-not $dryRun) {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Die "Docker not found. Install Docker Desktop and retry." }
+    docker info *> $null
+    if ($LASTEXITCODE -ne 0) { Die "Docker daemon not running. Start Docker Desktop and retry." }
+}
 
 # The compose files the running proxy was started from. `up`/`build` with the base file
 # alone would replace a commercial-stack proxy (docker-compose.commercial.yml) with the
@@ -121,7 +125,7 @@ $ComposeFiles = @('-f', 'docker-compose.yml')
 # Read as JSON: Windows PowerShell strips the inner double quotes of a --format template
 # on the way to docker, so `index .Config.Labels "..."` would never match.
 $runningFiles = ''
-$labelsJson = (docker inspect token-opt-proxy --format '{{json .Config.Labels}}' 2>$null) -join ''
+$labelsJson = if ($dryRun) { '' } else { (docker inspect token-opt-proxy --format '{{json .Config.Labels}}' 2>$null) -join '' }
 if ($LASTEXITCODE -eq 0 -and $labelsJson) {
     $runningFiles = [string](($labelsJson | ConvertFrom-Json).'com.docker.compose.project.config_files')
 }
@@ -155,6 +159,36 @@ if ($showcase) {
     python -c "import httpx, litellm, yaml" 2>$null
     if ($LASTEXITCODE -ne 0) { Die "missing Python packages. Run: pip install -r examples/benchmark/requirements.txt" }
 } elseif (-not $openai) { Die "LLM_KEY_OPENAI is empty in .env - the proxy needs it for real OpenAI calls. Set LLM_KEY_OPENAI=sk-... (you can reuse your OPENAI_API_KEY value)." }
+
+# The showcase's model under test: --model, else the first provider key in .env.
+if ($showcase) {
+    foreach ($line in (Get-Content ".env")) {
+        if ($line -match '^\s*(?:export\s+)?(LLM_KEY_[A-Z0-9_]+)\s*=\s*(.*)$') {
+            Set-Item -Path "Env:$($matches[1])" -Value $matches[2].Trim().Trim('"').Trim("'")
+        }
+    }
+    $modelArg = @(); $rest = @()
+    for ($i = 0; $i -lt $passArgs.Count; $i++) {
+        if ($passArgs[$i] -eq "--model" -and ($i + 1) -lt $passArgs.Count) { $modelArg = @("--model", $passArgs[$i + 1]); $i++ }
+        else { $rest += $passArgs[$i] }
+    }
+    $passArgs = $rest
+    $showModel = (python examples/benchmark/showcase.py which-model @modelArg)
+    if ($LASTEXITCODE -ne 0 -or -not $showModel) { Die "could not choose a model: $showModel" }
+    Info "model under test: $showModel"
+    $stage = if ($quick) { "quick" } else { "measure" }
+    $stepArgs = @("--workload", "showcase", "--showcase-stage", $stage, "--model", $showModel, "--max-spend", "3") + $stepArgs
+} elseif ($pinProfile) { $stepArgs = @("--workload", "steps") + $stepArgs }
+
+# A cost preview sends nothing, so it needs no Docker, no stack and no proxy key.
+if ($dryRun) {
+    python examples/benchmark/run_ab.py @stepArgs @passArgs
+    exit $LASTEXITCODE
+}
+
+# The local stack's own logins: a fresh clone's .env has none and compose will not start.
+python examples/benchmark/fill_logins.py .env
+if ($LASTEXITCODE -ne 0) { Die "could not write the local stack passwords into .env" }
 
 # 4. Proxy API key: env -> .env ROI_PROXY_API_KEY_* -> generate (first run) -----
 $key = $env:PROXY_API_KEY
@@ -227,24 +261,7 @@ try {
         Info "pinning benchmark config (enabling G01/G05/G06/G08/G19/G22; disabling G28 CCR)..."
         $pinned = $true   # before the write: a half-written pin must still be restored
         $profileArgs = @(); if ($pinProfile) { $profileArgs = @("--profile", $pinProfile) }
-        if ($showcase) {
-            # The model under test: --model, else the first provider key in .env.
-            foreach ($line in (Get-Content ".env")) {
-                if ($line -match '^\s*(?:export\s+)?(LLM_KEY_[A-Z0-9_]+)\s*=\s*(.*)$') {
-                    Set-Item -Path "Env:$($matches[1])" -Value $matches[2].Trim().Trim('"').Trim("'")
-                }
-            }
-            $modelArg = @(); $rest = @()
-            for ($i = 0; $i -lt $passArgs.Count; $i++) {
-                if ($passArgs[$i] -eq "--model" -and ($i + 1) -lt $passArgs.Count) { $modelArg = @("--model", $passArgs[$i + 1]); $i++ }
-                else { $rest += $passArgs[$i] }
-            }
-            $passArgs = $rest
-            $showModel = (python examples/benchmark/showcase.py which-model @modelArg)
-            if ($LASTEXITCODE -ne 0 -or -not $showModel) { Die "could not choose a model: $showModel" }
-            Info "model under test: $showModel"
-            $profileArgs += @("--model", $showModel)
-        }
+        if ($showcase) { $profileArgs += @("--model", $showModel) }
         python examples/benchmark/pin_config.py --operator-config $origBackup --providers $abProviders @profileArgs
         if ($LASTEXITCODE -ne 0) { Die "failed to generate pinned benchmark config." }
     }
@@ -336,10 +353,6 @@ try {
         # Mirror the proxy's LLM_KEY_OPENAI to OPENAI_API_KEY so arm A can authenticate.
         if (-not $env:OPENAI_API_KEY) { $env:OPENAI_API_KEY = $openai }
         Info "running A/B benchmark (proxy vs direct)..."
-        if ($showcase) {
-            $stage = if ($quick) { "quick" } else { "measure" }
-            $stepArgs = @("--workload", "showcase", "--showcase-stage", $stage, "--model", $showModel, "--max-spend", "3") + $stepArgs
-        } elseif ($pinProfile) { $stepArgs = @("--workload", "steps") + $stepArgs }
         python examples/benchmark/run_ab.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @stepArgs @passArgs
     } else {
         Info "running benchmark..."
