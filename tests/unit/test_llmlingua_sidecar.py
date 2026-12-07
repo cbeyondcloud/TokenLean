@@ -230,3 +230,74 @@ def test_a_model_that_fails_to_load_at_start_does_not_stop_the_service(monkeypat
             return await sidecar.health()
 
     assert asyncio.run(start()) == {"status": "ok"}
+
+
+# --- #238: the compressor's spaces inside figures and contractions are undone --------------------
+
+_ORIGINAL = ("The liability is capped at $612,400 and the fee is 3.5% of $54,670. "
+             "Notice of 45 days' written notice is due by 2026-12-06 at 12:30.")
+
+
+@pytest.mark.parametrize("spaced, expected", [
+    ("capped at $ 612, 400 and", "capped at $612,400 and"),
+    ("fee is 3. 5 % of $ 54, 670", "fee is 3.5% of $54,670"),
+    ("45 days ' written notice", "45 days' written notice"),
+    ("due by 2026 - 12 - 06 at 12 : 30", "due by 2026-12-06 at 12:30"),
+])
+def test_split_amounts_dates_and_contractions_are_put_back(spaced, expected):
+    sidecar = _load_sidecar()
+    assert sidecar._rejoin_split_tokens(_ORIGINAL, spaced) == expected
+
+
+@pytest.mark.parametrize("original, compressed", [
+    # a word dropped between two numbers must not turn "4, 5" into the "4,5" the text also has
+    ("Scores 4,5 then 4 and 5", "Scores 4,5 4, 5"),
+    ("See section 3.2. Chapter 3. Then 2 cases", "section 3.2. Chapter 3. 2 cases"),
+    ("Use v1.2 here. Steps: 1. Install 2. Run", "v1.2. Steps: 1. 2. Run"),
+    ("Range 1-2 days." + chr(10) + "Total 1" + chr(10) + "- 2 apples", "Range 1-2 days. Total 1 - 2 apples"),
+    # a list the original writes with spaces, and a number it never wrote joined
+    ("Pick 5, 10 or 15. Totals: 510 units.", "Pick 5, 10 or 15 . 7, 8"),
+    ("Totals: 510 units.", "Totals: 5 10"),
+    # quotes that are not possessives
+    ("James' book. Ask James 'Jim' Smith", "James' book. James ' Jim ' Smith"),
+])
+def test_nothing_is_joined_that_the_original_did_not_write_there(original, compressed):
+    sidecar = _load_sidecar()
+    assert sidecar._rejoin_split_tokens(original, compressed) == compressed
+
+
+@pytest.mark.parametrize("original, compressed, expected", [
+    ("Paid $1,200, 15 days late", "Paid $ 1, 200, 15 days late", "Paid $1,200, 15 days late"),
+    ("Ratio 3:1. In 2024 we grew", "Ratio 3 : 1. 2024 grew", "Ratio 3:1. 2024 grew"),
+    ("it don't work", "it don ' t work", "it don't work"),
+])
+def test_a_figure_next_to_another_number_is_still_put_back(original, compressed, expected):
+    sidecar = _load_sidecar()
+    assert sidecar._rejoin_split_tokens(original, compressed) == expected
+
+
+@pytest.mark.parametrize("text", ["a" * 200_000, "1 " * 100_000, "1,2 " * 50_000, "x'y " * 50_000])
+def test_a_text_at_the_size_limit_is_handled_in_linear_time(text):
+    import time
+    sidecar = _load_sidecar()
+    started = time.perf_counter()
+    sidecar._rejoin_split_tokens(text, text)
+    assert time.perf_counter() - started < 5
+
+
+def test_a_text_without_figures_is_returned_unchanged():
+    sidecar = _load_sidecar()
+    text = "no figures here ' at all"
+    assert sidecar._rejoin_split_tokens("plain words only", text) == text
+
+
+def test_compress_returns_the_rejoined_text(monkeypatch):
+    sidecar = _load_sidecar()
+
+    class _Spaced:
+        def compress_prompt(self, text, rate, force_tokens, force_reserve_digit):
+            return {"compressed_prompt": "capped at $ 612, 400"}
+
+    monkeypatch.setattr(sidecar, "_get_compressor", lambda: _Spaced())
+    out = sidecar._compress(sidecar.CompressRequest(text="liability capped at $612,400 total " * 3, ratio=0.5))
+    assert out.compressed == "capped at $612,400"

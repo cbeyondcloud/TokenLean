@@ -21,6 +21,15 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-07
+
+### Prompt compression no longer leaves spaces inside amounts, dates and contractions — Bug fix
+The compressor returned "$612,400" as "$ 612, 400" and "days'" as "days '", and models copied the
+broken figures into their answers (the fact check still passed, a reader would not). The compression
+sidecar now puts back a figure or contraction only where the original wrote it without spaces, once per
+place and in order, so a list like "5, 10" or two separate numbers are never joined.
+- **OSS:** `src/llmlingua-sidecar/app.py`; takes effect when the sidecar image is rebuilt.
+
 ## 2026-12-06
 
 ### The benchmark README explains how to read the showcase — Enhancement (OSS)
