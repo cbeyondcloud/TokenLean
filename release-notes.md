@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-07
 
+### A default install no longer warns on every request about a missing override table — Bug fix
+Without the optional `tenant_configs` table, which a self-hosted install does not have, the proxy
+queried it on every request and logged a warning each time. A missing table now means "no per-tenant
+overrides": it is warned at most hourly per process and checked again only when the 60-second cache expires.
+Any other database error is still logged every time.
+
 ### Prompt compression no longer leaves spaces inside amounts, dates and contractions — Bug fix
 The compressor returned "$612,400" as "$ 612, 400" and "days'" as "days '", and models copied the
 broken figures into their answers (the fact check still passed, a reader would not). The compression
