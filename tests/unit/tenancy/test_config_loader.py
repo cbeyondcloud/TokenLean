@@ -154,3 +154,60 @@ class TestTenantConfigLoaderCaching:
         asyncio.run(loader.load(ctx))
         asyncio.run(loader.load(ctx))
         assert len(calls) == 2
+
+
+class UndefinedTableError(Exception):
+    """Same class name asyncpg raises when the relation does not exist."""
+
+
+class TestTenantConfigLoaderMissingTable:
+    """A default public install has no tenant_configs table: that means "no overrides"."""
+
+    def _loader(self, error):
+        from tenancy.config import TenantConfigLoader
+        calls = []
+
+        class _Conn:
+            async def fetchrow(self, q, tid):
+                calls.append(tid)
+                raise error
+
+        class _Acquire:
+            async def __aenter__(self):
+                return _Conn()
+
+            async def __aexit__(self, *_):
+                pass
+
+        class _Pool:
+            def acquire(self):
+                return _Acquire()
+
+        return TenantConfigLoader(db_pool=_Pool(), cache_ttl=60), calls
+
+    def test_missing_table_is_said_once_and_not_re_queried_within_the_ttl(self, caplog):
+        loader, calls = self._loader(UndefinedTableError('relation "tenant_configs" does not exist'))
+        for tenant in ("tenant-a", "tenant-a", "tenant-b"):
+            ctx = _Ctx({"proxy": {"port": 4000}}, tenant_id=tenant)
+            asyncio.run(loader.load(ctx))
+            assert ctx.config == {"proxy": {"port": 4000}}
+        assert calls == ["tenant-a", "tenant-b"]
+        said = [r for r in caplog.records if "tenant_configs" in r.getMessage()]
+        assert len(said) == 1
+
+    def test_missing_table_is_said_again_after_an_hour(self, caplog, monkeypatch):
+        import tenancy.config as config
+        clock = [1000.0]
+        monkeypatch.setattr(config.time, "monotonic", lambda: clock[0])
+        loader, _ = self._loader(UndefinedTableError('relation "tenant_configs" does not exist'))
+        for moment in (1000.0, 1100.0, 1000.0 + 3600):
+            clock[0] = moment
+            asyncio.run(loader._get_overrides("tenant-a"))
+        assert len([r for r in caplog.records if "tenant_configs" in r.getMessage()]) == 2
+
+    def test_any_other_failure_still_warns_every_time_and_is_retried(self, caplog):
+        loader, calls = self._loader(RuntimeError("connection reset"))
+        asyncio.run(loader.load(_Ctx({})))
+        asyncio.run(loader.load(_Ctx({})))
+        assert len(calls) == 2
+        assert len([r for r in caplog.records if "connection reset" in r.getMessage()]) == 2
