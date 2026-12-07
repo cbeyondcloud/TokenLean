@@ -11,8 +11,10 @@ POST /health
   Response: { "status": "ok" }
 """
 import asyncio
+import bisect
 import logging
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 from typing import List, Optional
@@ -42,6 +44,64 @@ _DEFAULT_FORCE_TOKENS = ["\n", ".", "!", "?", ",", "-", ":", "/"]
 _FORCE_RESERVE_DIGIT_DEFAULT = os.getenv(
     "LLMLINGUA_FORCE_RESERVE_DIGIT", "true"
 ).strip().lower() in ("1", "true", "yes")
+
+# LLMLingua-2 hands back its tokens re-joined with spaces, so "$612,400" can come back as
+# "$ 612, 400" and "days'" as "days '", and the model then copies that into its answer (#238).
+# A figure or word is put back only when the text it was taken from has it written without
+# spaces, at a place the compressed text has not already used: tokens keep their order, so each
+# one is matched once and in sequence, and a "4, 5" left where a word was dropped between a "4"
+# and a "5" is never read as the "4,5" the text also contains.
+_CURRENCY = "[$€£₹]"
+_NUMBER = _CURRENCY + r"?\d+(?:[.,:/-]\d+)*%?"
+_WORD = r"(?<![A-Za-z])[A-Za-z]+['’][A-Za-z]*"  # not from mid-word: a long run stays linear
+_PLAIN_TOKENS = re.compile(_NUMBER + "|" + _WORD)
+_SPACED_NUMBER = re.compile(
+    r"(?:" + _CURRENCY + r"[ 	]*)?\d+(?:[ 	]*[.,:/-][ 	]*\d+)*(?:[ 	]*%)?")
+_SPACED_WORD = re.compile(r"(?<![A-Za-z])([A-Za-z]+)[ 	]*(['’])[ 	]*([A-Za-z]*)")
+_TRAILING_GROUP = re.compile(r"[ 	]*[.,:/-][ 	]*\d+(?:[ 	]*%)?$")
+
+
+def _rejoin_split_tokens(original: str, compressed: str) -> str:
+    """Undo the spaces LLMLingua-2 puts inside amounts, dates and contractions of the original."""
+    index = {}
+    for i, found in enumerate(_PLAIN_TOKENS.finditer(original)):
+        index.setdefault(found.group(0), []).append(i)
+    if not index:
+        return compressed
+
+    def take(token, cursor):
+        """Use the next place at or after the cursor where the original has this token."""
+        places = index.get(token)
+        k = bisect.bisect_left(places, cursor[0]) if places else 0
+        if not places or k == len(places):
+            return False
+        cursor[0] = places[k] + 1
+        return True
+
+    numbers, words = [0], [0]
+
+    def fix_number(match):
+        text, rest = match.group(0), ""
+        while True:
+            joined = re.sub(r"[ 	]+", "", text)
+            if (joined == text or text not in original) and take(joined, numbers):
+                return joined + rest
+            cut = _TRAILING_GROUP.search(text)  # "$ 1, 200, 15": try "$ 1, 200" and keep ", 15"
+            if not cut or cut.start() == 0:
+                return match.group(0)
+            text, rest = text[:cut.start()], text[cut.start():] + rest
+
+    def fix_word(match):
+        spaced = match.group(0)
+        head, mark, tail = match.groups()
+        # "don ' t" is one word; "days ' written" is "days'" then a word
+        for joined, rest in ((head + mark + tail, ""), (head + mark, " " + tail if tail else "")):
+            if take(joined, words):  # a spaced form the original itself has is only counted
+                return spaced if spaced in original else joined + rest
+        return spaced
+
+    return _SPACED_WORD.sub(fix_word, _SPACED_NUMBER.sub(fix_number, compressed))
+
 
 # Bounds on one request. The sidecar runs a single CPU instance, so one oversized text
 # holds it up for every other caller; the proxy skips compression on a refusal.
@@ -142,7 +202,7 @@ def _compress(req: CompressRequest) -> CompressResponse:
         force_tokens=req.force_tokens or _DEFAULT_FORCE_TOKENS,
         force_reserve_digit=reserve_digit,
     )
-    compressed = result.get("compressed_prompt", req.text)
+    compressed = _rejoin_split_tokens(req.text, result.get("compressed_prompt", req.text))
     return CompressResponse(
         compressed=compressed,
         original_length=len(req.text),
