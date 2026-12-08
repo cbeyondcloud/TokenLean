@@ -23,6 +23,14 @@ date changes.
 
 ## 2026-12-08
 
+### A long chat is compressed faster the first time it is seen — Enhancement (OSS)
+The compressor no longer reads the padding it added to each message, and a message with many "not /
+only / unless" words, whose compression was nearly always refused, is sent as written without being
+tried (one call fewer in six on long chats, for a little of the saving). Operators with a larger
+compressor can configure several calls at once (`sidecar_concurrency`, default 1). A chat already in
+progress at the upgrade resends its history slightly differently once, restarting the prompt cache.
+- **OSS:** `g01_compression.py`, `compression_cache.py` and the LLMLingua sidecar (rebuild its image).
+
 ### The proxy log no longer carries provider notices from the model library — Bug fix
 On OpenRouter calls the litellm library printed "Provider List" notices between the request lines an
 operator reads (181 in one quick benchmark run). The proxy now switches them off; errors are raised

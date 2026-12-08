@@ -109,6 +109,28 @@ _MAX_TEXT_CHARS = int(os.getenv("LLMLINGUA_MAX_TEXT_CHARS", "200000"))
 _MAX_FORCE_TOKENS = 64
 
 
+def _skip_padding(model):
+    """Run the model up to the last real token of a batch, not on the padding after it.
+
+    LLMLingua-2 pads every chunk to 512 tokens and masks the padding, so reading it costs
+    time and changes nothing. The logits are padded back to the length the library expects."""
+    forward = model.forward
+
+    def forward_real_length(input_ids=None, attention_mask=None, **kwargs):
+        import torch
+
+        # the last position any row uses, not a count: a masked token inside a text (a
+        # literal "[PAD]") must not cut off the real tokens after it
+        length = int(attention_mask.any(dim=0).nonzero().max()) + 1
+        out = forward(input_ids=input_ids[:, :length],
+                      attention_mask=attention_mask[:, :length], **kwargs)
+        out.logits = torch.nn.functional.pad(
+            out.logits, (0, 0, 0, input_ids.shape[1] - length))
+        return out
+
+    model.forward = forward_real_length
+
+
 def _get_compressor():
     """The model, loaded once (callers are worker threads, so the first ones may race)."""
     global _compressor
@@ -117,11 +139,13 @@ def _get_compressor():
             if _compressor is None:
                 try:
                     from llmlingua import PromptCompressor
-                    _compressor = PromptCompressor(
+                    compressor = PromptCompressor(
                         model_name="microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank",
                         use_llmlingua2=True,
                         device_map="cpu",
                     )
+                    _skip_padding(compressor.model)
+                    _compressor = compressor  # published only once it is ready
                     logger.info("LLMLingua-2 model loaded")
                 except Exception as exc:
                     logger.error("Failed to load LLMLingua-2: %s", exc)

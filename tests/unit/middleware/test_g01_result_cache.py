@@ -5,6 +5,8 @@ tests pin the two things that make remembering the results safe: the messages se
 model are the same with the cache on, off or broken, and nothing is remembered that should
 not be (a failed call, text after PII was found and left in, a system message).
 """
+import asyncio
+
 import pytest
 
 from middleware import RequestContext, compression_cache, g01_compression
@@ -162,10 +164,12 @@ async def test_a_refused_result_is_remembered_as_a_marker_with_no_text(monkeypat
     messages = [{"role": "assistant", "content": source},
                 {"role": "user", "content": "Can I get a refund?"}]
     sidecar = _install(monkeypatch, _Sidecar(lambda text: text.replace(" not", "")))
-    first = await _run(_ctx(messages, deterministic_fallback=True))
+    # three qualifier words: the skip rule is off here so that the guard itself is reached
+    kw = {"deterministic_fallback": True, "max_qualifier_words": 0}
+    first = await _run(_ctx(messages, **kw))
     assert first.messages == messages
     assert list(redis.store.values()) == ["R"]
-    second = await _run(_ctx(messages, deterministic_fallback=True))
+    second = await _run(_ctx(messages, **kw))
     assert len(sidecar.texts) == 1, "the refusal is not recomputed"
     assert second.messages == messages, "and the fallback stays skipped, as on a miss"
 
@@ -418,6 +422,102 @@ async def test_zero_or_unreadable_means_no_limit(monkeypatch, redis, limit):
     assert len(sidecar.texts) == 4
 
 
+# ─── Calls at once ───────────────────────────────────────────────────────────
+
+class _SlowSidecar(_Sidecar):
+    """Counts how many calls were open together; later messages answer first."""
+
+    def __init__(self):
+        super().__init__()
+        self.open = self.most_open = 0
+
+    async def __call__(self, url, text, ratio, force_reserve_digit=True):
+        self.open += 1
+        self.most_open = max(self.most_open, self.open)
+        await asyncio.sleep(0.02 if "step 0." in text else 0.001)
+        self.open -= 1
+        return await super().__call__(url, text, ratio, force_reserve_digit)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting, expected", [
+    ({}, 1), ({"sidecar_concurrency": 2}, 2), ({"sidecar_concurrency": 4}, 4),
+    ({"sidecar_concurrency": 0}, 1), ({"sidecar_concurrency": "many"}, 1)])
+async def test_the_sidecar_gets_as_many_calls_at_once_as_configured(
+        monkeypatch, redis, setting, expected):
+    sidecar = _install(monkeypatch, _SlowSidecar())
+    await _run(_ctx(_chat(6), **setting))
+    assert sidecar.most_open == expected and len(sidecar.texts) == 6
+
+
+@pytest.mark.asyncio
+async def test_answers_arriving_out_of_order_keep_each_message_in_its_place(monkeypatch, redis):
+    _install(monkeypatch, _SlowSidecar())
+    together = await _run(_ctx(_chat(4), sidecar_concurrency=4))
+    one_by_one = await _run(_ctx(_chat(4), sidecar_concurrency=1,
+                                 result_cache={"enabled": False}))
+    assert together.messages == one_by_one.messages != _chat(4)
+    assert _steps(together) == _steps(one_by_one)
+
+
+@pytest.mark.asyncio
+async def test_the_same_message_twice_in_one_request_is_compressed_once(monkeypatch, redis):
+    sidecar = _install(monkeypatch, _SlowSidecar())
+    twice = {"role": "assistant", "content": _message(1)}
+    await _run(_ctx([twice, dict(twice), {"role": "user", "content": "next?"}],
+                    sidecar_concurrency=2))
+    assert len(sidecar.texts) == 1
+
+
+# ─── Messages not worth a call ───────────────────────────────────────────────
+
+def _bounded(*words):
+    return _message(0) + " " + " ".join(f"It says {w} here." for w in words)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words, setting, calls", [
+    (("not", "only"), {}, 1),
+    (("not", "only", "unless"), {}, 0),
+    (("not", "not", "not", "only"), {}, 1),                 # distinct words count, not uses
+    (("not", "only", "unless"), {"max_qualifier_words": 3}, 1),
+    (("not", "only", "unless"), {"max_qualifier_words": 0}, 1),
+    (("not", "only", "unless"), {"max_qualifier_words": "x"}, 1),
+])
+async def test_a_message_with_many_qualifier_words_is_sent_as_written(
+        monkeypatch, redis, words, setting, calls):
+    sidecar = _install(monkeypatch, _Sidecar())
+    messages = [{"role": "assistant", "content": _bounded(*words)},
+                {"role": "user", "content": "next?"}]
+    ctx = await _run(_ctx(messages, **setting))
+    assert len(sidecar.texts) == calls
+    if not calls:
+        assert ctx.messages == messages and redis.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_message_gets_no_fallback_either(monkeypatch, redis):
+    _install(monkeypatch, _Sidecar())
+    messages = [{"role": "assistant", "content": _bounded("not", "only", "unless")},
+                {"role": "user", "content": "next?"}]
+    ctx = await _run(_ctx(messages, deterministic_fallback=True))
+    assert ctx.messages == messages
+    shortened = await _run(_ctx(messages, deterministic_fallback=True, max_qualifier_words=0,
+                                sidecar_url=""))
+    assert shortened.messages != messages, "the fallback does shorten this text"
+
+
+@pytest.mark.asyncio
+async def test_a_skipped_message_still_uses_its_place_in_the_limit(monkeypatch, redis):
+    sidecar = _install(monkeypatch, _Sidecar())
+    messages = [{"role": "assistant", "content": _bounded("not", "only", "unless")},
+                {"role": "assistant", "content": _message(1)},
+                {"role": "assistant", "content": _message(2)},
+                {"role": "user", "content": "next?"}]
+    await _run(_ctx(messages, max_compressed_messages=2))
+    assert sidecar.texts == [_message(1)]
+
+
 # ─── Settings surfaces ───────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("path", [
@@ -432,3 +532,5 @@ def test_the_templates_ship_the_cache_on_and_no_limit(path):
     block = yaml.safe_load((root / path).read_text(encoding="utf-8"))["groups"]["G1_compression"]
     assert block["result_cache"] == {"enabled": True, "ttl_seconds": 3600}
     assert block["max_compressed_messages"] == 0
+    assert block["sidecar_concurrency"] == 1
+    assert block["max_qualifier_words"] == 2
