@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-08
 
+### The proxy log no longer carries provider notices from the model library — Bug fix
+On OpenRouter calls the litellm library printed "Provider List" notices between the request lines an
+operator reads (181 in one quick benchmark run). The proxy now switches them off; errors are raised
+and logged as before.
+- **OSS:** `src/proxy/main.py`.
+
 ### The benchmark console is no longer flooded with provider notices — Bug fix
 On an OpenRouter model, the litellm library printed a "Provider List" notice twice per direct call,
 hundreds of lines between the progress lines. The benchmark now switches that notice off.
