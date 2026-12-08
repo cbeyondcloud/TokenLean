@@ -8,6 +8,7 @@ mocked — these tests assert the wiring, not LLMLingua's behaviour.
 import asyncio
 import importlib.util
 import os
+import sys
 
 import pytest
 
@@ -195,6 +196,7 @@ def test_the_model_loads_once_before_serving_off_the_loop(monkeypatch):
     class _PromptCompressor:
         def __init__(self, **_kw):
             built.append(_on_the_loop())
+            self.model = types.SimpleNamespace(forward=None)
             time.sleep(0.05)
 
     monkeypatch.setitem(sys.modules, "llmlingua", types.SimpleNamespace(PromptCompressor=_PromptCompressor))
@@ -301,3 +303,65 @@ def test_compress_returns_the_rejoined_text(monkeypatch):
     monkeypatch.setattr(sidecar, "_get_compressor", lambda: _Spaced())
     out = sidecar._compress(sidecar.CompressRequest(text="liability capped at $612,400 total " * 3, ratio=0.5))
     assert out.compressed == "capped at $612,400"
+
+
+# ─── Padding ─────────────────────────────────────────────────────────────────
+
+def test_the_model_runs_on_the_real_length_and_answers_at_the_padded_one():
+    """LLMLingua-2 pads every chunk to 512 tokens; the model need not read the padding."""
+    torch = pytest.importorskip("torch")
+    sidecar = _load_sidecar()
+    seen = []
+
+    class _Out:
+        def __init__(self, logits):
+            self.logits = logits
+
+    class _Model(torch.nn.Module):
+        def forward(self, input_ids=None, attention_mask=None):
+            seen.append(tuple(input_ids.shape))
+            return _Out(input_ids.unsqueeze(-1).repeat(1, 1, 2).float())
+
+    model = _Model()
+    sidecar._skip_padding(model)
+    ids = torch.tensor([[5, 6, 7, 0, 0, 0], [8, 9, 0, 0, 0, 0]])
+    mask = ids != 0
+    out = model(input_ids=ids, attention_mask=mask)
+    assert seen == [(2, 3)]                                   # longest real row
+    assert out.logits.shape == (2, 6, 2)
+    assert torch.equal(out.logits[:, :, 0][mask], ids[mask].float())
+
+
+def test_a_masked_token_inside_a_text_does_not_cut_off_what_follows():
+    torch = pytest.importorskip("torch")
+    sidecar = _load_sidecar()
+    seen = []
+
+    class _Model(torch.nn.Module):
+        def forward(self, input_ids=None, attention_mask=None):
+            seen.append(input_ids.shape[1])
+            return type("Out", (), {"logits": input_ids.unsqueeze(-1).repeat(1, 1, 2).float()})()
+
+    model = _Model()
+    sidecar._skip_padding(model)
+    ids = torch.tensor([[5, 0, 7, 8, 0, 0]])
+    model(input_ids=ids, attention_mask=ids != 0)
+    assert seen == [4]
+
+
+def test_the_loaded_model_is_wrapped(monkeypatch):
+    sidecar = _load_sidecar()
+    wrapped = []
+
+    class _Compressor:
+        model = object()
+
+        def __init__(self, **kwargs):
+            pass
+
+    fake = type(sys)("llmlingua")
+    fake.PromptCompressor = _Compressor
+    monkeypatch.setitem(sys.modules, "llmlingua", fake)
+    monkeypatch.setattr(sidecar, "_skip_padding", wrapped.append)
+    sidecar._get_compressor()
+    assert wrapped == [_Compressor.model]

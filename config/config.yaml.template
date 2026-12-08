@@ -726,6 +726,17 @@ groups:
     # history compaction drops count too), so while these settings stay the same the
     # limit never changes history already sent. With compaction on, later messages in the kept window may go uncompressed.
     max_compressed_messages: 0
+    # How many messages of one request are with the sidecar at once (1 = one at a time).
+    # The text sent is the same at any value while every call answers within the 10 s timeout
+    # (a call that does not is sent as written). Raise it only for a sidecar with spare cores,
+    # after measuring: on a 2-CPU sidecar, 2 was slower than 1 and, with several long chats
+    # together, ran far more calls into the timeout.
+    sidecar_concurrency: 1
+    # A message holding more than this many DIFFERENT negation or scope words (not, only,
+    # unless, up to, before ...) is sent as written without calling the sidecar (0 = call for
+    # every message). Its result was almost always refused as unfaithful; skipping gives up
+    # a little of the saving (1.8% of it on five long chats) for fewer calls (17.5%).
+    max_qualifier_words: 2
     # Layered composition, opt-in per request: a system message that carries a
     # `layer_context` object (e.g. {"domain": "billing", "task_description": "..."}) has
     # its content REPLACED by these layers, filled from that object. Messages without it

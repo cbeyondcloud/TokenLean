@@ -337,8 +337,6 @@ class G01Compression:
         if tokens_before < min_tokens:
             return ctx
 
-        compressed_messages = []
-        changed = False
         selective_pruner = self._get_selective_pruner(cfg)
         
         # Quality guard: by default DO NOT compress the system instruction — it is
@@ -381,79 +379,100 @@ class G01Compression:
         # history already sent. A
         # limit on time or on new calls would compress an older message on a later turn,
         # rewriting the prefix the provider had cached.
-        limit = _max_compressed_messages(cfg)
+        limit = _count_setting(cfg, "max_compressed_messages", 0, unreadable=0)
         eligible_seen = 0
 
+        min_chars = cfg.get("min_chars_to_compress", 100)
+        reduction_threshold = cfg.get("reduction_threshold", 0.95)
+        # A message that bounds a claim in many different ways is refused almost every time
+        # by the faithfulness check, so its sidecar call is skipped (0 = skip none). Decided
+        # from the message alone, so every turn decides the same.
+        max_qualifiers = _count_setting(cfg, "max_qualifier_words", 2, unreadable=0)
+        # One at a time unless the operator raises it: on a 2-CPU sidecar, two at once was
+        # slower and ran far more calls into the timeout.
+        at_once = asyncio.Semaphore(
+            max(1, _count_setting(cfg, "sidecar_concurrency", 1, unreadable=1)))
+
+        async def _compress_message(msg: Dict) -> Optional[str]:
+            """What to send instead of this message's content, or None to send it as written."""
+            content = msg["content"]
+            # Skipped means as written: no fallback either, which a refused result never got.
+            if max_qualifiers and _qualifier_words(content) > max_qualifiers:
+                return None
+            role = msg.get("role", "")
+            compressed = content
+            reduction_info = []
+            # The model-based steps drop or rewrite tokens with no notion of code, so
+            # a message holding a fenced code block skips them (no sidecar call). The
+            # deterministic fallback keeps code byte-for-byte and may still run.
+            model_steps = not _CODE_FENCE_RE.search(content)
+
+            # Step 1: Selective Context pruning (if enabled)
+            if selective_pruner and model_steps:
+                pruned, reduction = selective_pruner.prune_context(compressed)
+                if reduction < reduction_threshold:
+                    compressed = pruned
+                    reduction_info.append(f"SC:{reduction:.2f}")
+
+            # Step 2: LLMLingua-2 compression
+            llm_compressed = None
+            if model_steps:
+                async with at_once:
+                    llm_compressed = await result_cache.compress(
+                        _call_llmlingua, sidecar_url, compressed, ratio,
+                        force_reserve_digit, content, _is_faithful_compression, role)
+            if llm_compressed is compression_cache.REFUSED:
+                # Remembered as refused: send the message as written, and skip the
+                # fallback exactly as when the refusal happens below.
+                compressed = content
+                reduction_info.append("LLML2")
+            elif llm_compressed and len(llm_compressed) < len(compressed):
+                compressed = llm_compressed
+                reduction_info.append("LLML2")
+
+            # Step 2c: deterministic prose fallback (regex, zero-LLM). Only when
+            # the model-based paths reduced nothing — protects code/paths/idents
+            # byte-for-byte via prose_compress; never touches an already-reduced msg.
+            if deterministic_fallback and "LLML2" not in reduction_info:
+                det = _prose_compress_text(compressed)
+                if det and len(det) < len(compressed):
+                    compressed = det
+                    reduction_info.append("DET")
+
+            if compressed != content and not _is_faithful_compression(content, compressed):
+                # Guarded here rather than per-compressor so LLMLingua and the
+                # deterministic fallback are both held to the same boundary, and
+                # so any future compressor is too (E26).
+                logger.warning(
+                    "[%s] G01 refused an unfaithful compression of a %s message "
+                    "(%d->%d chars): %s",
+                    ctx.request_id, role, len(content), len(compressed),
+                    _unfaithful_reason(content, compressed),
+                )
+                compressed = content
+            return compressed if compressed != content else None
+
+        eligible: List[int] = []
+        for _i, msg in enumerate(ctx.messages):
+            content = msg.get("content", "")
+            if (msg.get("role", "") in compressible_roles
+                    and isinstance(content, str) and len(content) > min_chars):
+                eligible_seen += 1
+                if _i not in dropped_unread and not (limit and eligible_seen > limit):
+                    eligible.append(_i)
+
+        # gather keeps the order of its arguments, whatever order the answers arrive in.
+        results = await asyncio.gather(*(_compress_message(ctx.messages[i]) for i in eligible))
+
+        compressed_messages = list(ctx.messages)
         # Index of every message this pass actually rewrote, so the cacheable-prefix guard
         # below can accept or reject candidates INDIVIDUALLY instead of all-or-nothing.
         changed_indices: List[int] = []
-        for _i, msg in enumerate(ctx.messages):
-            role = msg.get("role", "")
-            if role in compressible_roles:
-                content = msg.get("content", "")
-                min_chars = cfg.get("min_chars_to_compress", 100)
-                reduction_threshold = cfg.get("reduction_threshold", 0.95)
-                if isinstance(content, str) and len(content) > min_chars:
-                    eligible_seen += 1
-                    if _i in dropped_unread or (limit and eligible_seen > limit):
-                        compressed_messages.append(msg)
-                        continue
-                    compressed = content
-                    reduction_info = []
-                    # The model-based steps drop or rewrite tokens with no notion of code, so
-                    # a message holding a fenced code block skips them (no sidecar call). The
-                    # deterministic fallback keeps code byte-for-byte and may still run.
-                    model_steps = not _CODE_FENCE_RE.search(content)
-
-                    # Step 1: Selective Context pruning (if enabled)
-                    if selective_pruner and model_steps:
-                        pruned, reduction = selective_pruner.prune_context(compressed)
-                        if reduction < reduction_threshold:
-                            compressed = pruned
-                            reduction_info.append(f"SC:{reduction:.2f}")
-
-                    # Step 2: LLMLingua-2 compression
-                    llm_compressed = (
-                        await result_cache.compress(
-                            _call_llmlingua, sidecar_url, compressed, ratio,
-                            force_reserve_digit, content, _is_faithful_compression, role)
-                        if model_steps else None)
-                    if llm_compressed is compression_cache.REFUSED:
-                        # Remembered as refused: send the message as written, and skip the
-                        # fallback exactly as when the refusal happens below.
-                        compressed = content
-                        reduction_info.append("LLML2")
-                    elif llm_compressed and len(llm_compressed) < len(compressed):
-                        compressed = llm_compressed
-                        reduction_info.append("LLML2")
-
-                    # Step 2c: deterministic prose fallback (regex, zero-LLM). Only when
-                    # the model-based paths reduced nothing — protects code/paths/idents
-                    # byte-for-byte via prose_compress; never touches an already-reduced msg.
-                    if deterministic_fallback and "LLML2" not in reduction_info:
-                        det = _prose_compress_text(compressed)
-                        if det and len(det) < len(compressed):
-                            compressed = det
-                            reduction_info.append("DET")
-
-                    if compressed != content and not _is_faithful_compression(content, compressed):
-                        # Guarded here rather than per-compressor so LLMLingua and the
-                        # deterministic fallback are both held to the same boundary, and
-                        # so any future compressor is too (E26).
-                        logger.warning(
-                            "[%s] G01 refused an unfaithful compression of a %s message "
-                            "(%d->%d chars): %s",
-                            ctx.request_id, role, len(content), len(compressed),
-                            _unfaithful_reason(content, compressed),
-                        )
-                        compressed = content
-
-                    if compressed != content:
-                        compressed_messages.append({**msg, "content": compressed})
-                        changed_indices.append(_i)
-                        changed = True
-                        continue
-            compressed_messages.append(msg)
+        for _i, new_content in zip(eligible, results, strict=True):
+            if new_content is not None:
+                compressed_messages[_i] = {**ctx.messages[_i], "content": new_content}
+                changed_indices.append(_i)
+        changed = bool(changed_indices)
 
         # ── Cacheable-prefix guard (backlog #41) — DEFAULT OFF ────────────────────
         # Compressing a prompt below the provider's minimum cacheable size destroys
@@ -594,13 +613,17 @@ class G01Compression:
         return ctx
 
 
-def _max_compressed_messages(cfg: Dict) -> int:
-    """``max_compressed_messages`` as a count of 0 or more. Anything unreadable is 0 (no
-    limit), the behaviour without the setting."""
+def _count_setting(cfg: Dict, key: str, default: int, unreadable: int) -> int:
+    """A setting that is a count of 0 or more."""
     try:
-        return max(0, int(cfg.get("max_compressed_messages", 0)))
+        return max(0, int(cfg.get(key, default)))
     except (TypeError, ValueError, OverflowError):
-        return 0
+        return unreadable
+
+
+def _qualifier_words(text: str) -> int:
+    """How many different negation and scope words ``text`` holds."""
+    return len(set(_WORD_RE.findall(text.lower())) & _MEANING_CRITICAL)
 
 
 async def _call_llmlingua(url: str, text: str, ratio: float,

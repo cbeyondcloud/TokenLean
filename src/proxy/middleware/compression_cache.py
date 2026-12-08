@@ -1,7 +1,7 @@
 """Remember what the compression sidecar made of a text, so the same text is not sent to it
 again (G01).
 
-Compression makes one sidecar call per eligible message. A chat resends its history on every
+Compression makes one sidecar call per message it compresses. A chat resends its history on every
 turn, so without this every turn compresses the whole history again. The sidecar returns the
 same output for the same input and settings, so the result can be kept and the text sent to
 the model is the same with or without the cache.
@@ -21,6 +21,7 @@ G29 skips the role, and G31's PII pass is off by default and runs after this sta
 ``x_no_cache`` neither reads nor writes. If Redis fails, the sidecar is called as before; a request never fails because of
 this cache.
 """
+import asyncio
 import hashlib
 import json
 import logging
@@ -64,6 +65,7 @@ class RequestCache:
         self.may_store = getattr(ctx, "pii_action", None) not in _PII_LEFT_IN_TEXT
         self._ctx = ctx
         self._redis_down = False
+        self._locks: Dict[str, asyncio.Lock] = {}
         self.counts: Dict[str, int] = {}
 
     def _count(self, result: str) -> None:
@@ -78,7 +80,8 @@ class RequestCache:
         return f"{getattr(self._ctx, 'redis_prefix', '') or ''}g01:result:{digest}"
 
     def _failed(self, action: str, exc: Exception) -> None:
-        # Once per request: with Redis down, hundreds of messages must not each wait for it.
+        # Stop using it for this request: with Redis down, hundreds of messages must not each
+        # wait for it. Only the calls already in flight can fail too.
         self._redis_down = True
         self._count("error")
         logger.warning("[%s] G01 result cache %s failed, calling the sidecar instead: %s",
@@ -98,6 +101,13 @@ class RequestCache:
         if not url or not self.enabled or self._redis_down:
             return await call(url, text, ratio, reserve_digit)
         key = self._key(url, ratio, reserve_digit, text, original)
+        # Calls run side by side: the same text twice in one request waits for the first.
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            return await self._lookup(key, call, url, text, ratio, reserve_digit,
+                                      original, is_faithful, role)
+
+    async def _lookup(self, key, call, url, text, ratio, reserve_digit, original,
+                      is_faithful, role):
         try:
             redis = _redis()
             stored = await redis.get(key)
