@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-08
 
+### Compression no longer drops "don't", "can't" and other contracted negations — Bug fix
+The check that refuses a compression which loses a "not" or an "only" did not recognise contracted
+negations, so a rule could reach the model without them (110 of 410 compressions used on five long
+test chats had lost one). It now does, with straight or curly apostrophes. This **lowers** the saving:
+prompt tokens removed on those chats fall from 11.26% to 8.51%. Remembered results are recomputed once.
+
 ### A long chat is compressed faster the first time it is seen — Enhancement (OSS)
 The compressor no longer reads the padding it added to each message, and a message with many "not /
 only / unless" words, whose compression was nearly always refused, is sent as written without being

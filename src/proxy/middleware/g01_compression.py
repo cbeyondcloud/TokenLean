@@ -195,6 +195,8 @@ _NEGATIONS = frozenset({
     "no", "not", "never", "none", "cannot", "cant", "dont", "doesnt", "didnt", "wont",
     "shouldnt", "wouldnt", "couldnt", "isnt", "arent", "wasnt", "werent", "without",
     "nor", "neither", "nothing", "nobody", "unable", "excluded", "prohibited",
+    "havent", "hasnt", "hadnt", "mustnt", "neednt", "mightnt", "shant", "aint",
+    "oughtnt", "darent",
 })
 # Words that BOUND a claim. Delete one and a limited rule becomes an unlimited one.
 _SCOPE_LIMITERS = frozenset({
@@ -208,6 +210,18 @@ _SCOPE_LIMITERS = frozenset({
 # that had preserved every actual bound — a false positive found by this guard's own tests.
 _MEANING_CRITICAL = _NEGATIONS | _SCOPE_LIMITERS
 _WORD_RE = _re.compile(r"[a-z0-9']+")
+# The apostrophes text actually arrives with: curly (either way round), modifier, the two
+# accent keys people type instead, prime and full width.
+_APOSTROPHES = str.maketrans("’‘ʼ´`′＇", "'" * 7)
+# "shouldn't've" is the negation "shouldn't" with a tail.
+_AFTER_NEGATION_RE = _re.compile(r"(?<=n't)'[a-z]+")
+
+
+def _words(text: str) -> set:
+    """The words of ``text`` as the lists above spell them: lower case, no apostrophes, so
+    "can't" and its curly form are both "cant"."""
+    plain = _AFTER_NEGATION_RE.sub("", text.lower().translate(_APOSTROPHES))
+    return {w.replace("'", "") for w in _WORD_RE.findall(plain)}
 
 
 def _is_faithful_compression(before: str, after: str) -> bool:
@@ -233,9 +247,7 @@ def _unfaithful_reason(before: str, after: str) -> Optional[str]:
     """Why compressing ``before`` into ``after`` must be refused, or None."""
     if not before or not after:
         return None if (after or not before) else "the whole message was dropped"
-    src_words = set(_WORD_RE.findall(before.lower()))
-    out_words = set(_WORD_RE.findall(after.lower()))
-    if (src_words & _MEANING_CRITICAL) - out_words:
+    if (_words(before) & _MEANING_CRITICAL) - _words(after):
         return "a negation or scope qualifier was dropped"
     # Every protected segment must survive unchanged and in its original order (the
     # compressors only delete, so a moved segment was rewritten). One forward pass.
@@ -623,7 +635,7 @@ def _count_setting(cfg: Dict, key: str, default: int, unreadable: int) -> int:
 
 def _qualifier_words(text: str) -> int:
     """How many different negation and scope words ``text`` holds."""
-    return len(set(_WORD_RE.findall(text.lower())) & _MEANING_CRITICAL)
+    return len(_words(text) & _MEANING_CRITICAL)
 
 
 async def _call_llmlingua(url: str, text: str, ratio: float,

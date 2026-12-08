@@ -33,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 # Bump when the compression call or the faithfulness check changes, so older entries are
 # not reused.
-FORMAT_VERSION = "1"
+FORMAT_VERSION = "2"
 DEFAULT_TTL_SECONDS = 3600
 
 # The sidecar answered, and G01 refused the answer as unfaithful. Distinct from "no shorter",
