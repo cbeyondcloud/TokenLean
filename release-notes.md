@@ -21,6 +21,13 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-08
+
+### The benchmark console is no longer flooded with provider notices — Bug fix
+On an OpenRouter model, the litellm library printed a "Provider List" notice twice per direct call,
+hundreds of lines between the progress lines. The benchmark now switches that notice off.
+- **OSS:** `examples/benchmark/run_ab.py`.
+
 ## 2026-12-07
 
 ### A default install no longer warns on every request about a missing override table — Bug fix
