@@ -509,6 +509,7 @@ def direct_litellm_model(spec: dict, env: dict) -> str:
 def call_direct(litellm_model: str, messages: list, max_tokens: int, tools: list = None,
                 api_base: str = None, api_key: str = None) -> dict:
     import litellm
+    litellm.suppress_debug_info = True  # else "Provider List" prints between progress lines
     max_tokens = reasoning_headroom_budget(litellm_model, max_tokens)
     kw = {"model": litellm_model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
     if tools:
