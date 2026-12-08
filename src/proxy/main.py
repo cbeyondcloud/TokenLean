@@ -34,6 +34,8 @@ import litellm
 # (multi-provider) instead of 400-ing. The adapter's unsupported_params() is the explicit
 # belt for OpenAI-compatible custom providers litellm can't introspect.
 litellm.drop_params = True
+# litellm prints "Provider List" and debug hints into the log; errors still raise.
+litellm.suppress_debug_info = True
 
 from auth.api_key_manager import (
     validate_proxy_key, is_admin_key, is_gateway_key, is_suspended,
