@@ -115,6 +115,9 @@ services:
       - "${TOKEN_OPT_BIND:-127.0.0.1}:8080:8080"
     environment:
       LOG_LEVEL: INFO
+      # Same defaults as the sidecar's own (a test pins them).
+      LLMLINGUA_CONCURRENCY: ${LLMLINGUA_CONCURRENCY:-2}
+      LLMLINGUA_MAX_WAIT_SECONDS: ${LLMLINGUA_MAX_WAIT_SECONDS:-6}
     networks:
       - token-opt-net
     depends_on:

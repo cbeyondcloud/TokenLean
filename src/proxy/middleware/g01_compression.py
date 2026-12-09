@@ -659,7 +659,14 @@ async def _call_llmlingua(url: str, text: str, ratio: float,
             compressed = resp.json().get("compressed")
             return compressed if isinstance(compressed, str) else None
     except Exception as exc:
-        logger.warning("G01 LLMLingua sidecar unavailable: %s — skipping compression", exc)
+        # The sidecar answers 503 "busy" when it could not start the call in time (#250):
+        # overload, not an outage, and the fix is a bigger sidecar or fewer parallel chats.
+        response = getattr(exc, "response", None)
+        if response is not None and response.status_code == 503 and "busy" in response.text:
+            logger.warning("G01 LLMLingua sidecar busy: no compression slot in time — "
+                           "skipping compression")
+        else:
+            logger.warning("G01 LLMLingua sidecar unavailable: %s — skipping compression", exc)
         return None
 
 
