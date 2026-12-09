@@ -365,3 +365,88 @@ def test_the_loaded_model_is_wrapped(monkeypatch):
     monkeypatch.setattr(sidecar, "_skip_padding", wrapped.append)
     sidecar._get_compressor()
     assert wrapped == [_Compressor.model]
+
+
+# ─── A call that cannot start in time is refused (backlog #250) ──────────────
+# The proxy gives up after 10 s. Work started behind a long queue was finished for a caller
+# that had gone, so under load much of what was computed was never used.
+
+def _request(sidecar, n):
+    text = "The operations team reviewed the deployment logs of this release. " * 3 + str(n)
+    return sidecar.CompressRequest(text=text)
+
+
+def test_a_call_that_cannot_start_in_time_is_refused_without_being_computed(monkeypatch):
+    import threading
+    monkeypatch.setenv("LLMLINGUA_CONCURRENCY", "1")
+    sidecar = _load_sidecar()
+    release, computed = threading.Event(), []
+
+    class _Slow:
+        def compress_prompt(self, text, **_kw):
+            computed.append(text)
+            release.wait(5)
+            return {"compressed_prompt": "done"}
+
+    monkeypatch.setattr(sidecar, "_get_compressor", lambda: _Slow())
+    monkeypatch.setattr(sidecar, "_MAX_WAIT_S", 0.1)
+
+    async def scenario():
+        first = asyncio.create_task(sidecar.compress(_request(sidecar, 0)))
+        await asyncio.sleep(0.05)
+        with pytest.raises(sidecar.HTTPException) as refused:
+            await sidecar.compress(_request(sidecar, 1))
+        release.set()
+        results = [await first, await sidecar.compress(_request(sidecar, 2))]
+        return refused.value.status_code, results
+
+    status, results = asyncio.run(scenario())
+    assert status == 503
+    assert [r.compressed for r in results] == ["done"] * 2
+    assert [t[-1] for t in computed] == ["0", "2"]
+
+
+def test_many_short_calls_all_wait_their_turn(monkeypatch):
+    monkeypatch.setenv("LLMLINGUA_CONCURRENCY", "1")
+    sidecar = _load_sidecar()
+
+    class _Quick:
+        def compress_prompt(self, text, **_kw):
+            return {"compressed_prompt": "done"}
+
+    monkeypatch.setattr(sidecar, "_get_compressor", lambda: _Quick())
+
+    async def scenario():
+        return await asyncio.gather(*[sidecar.compress(_request(sidecar, n)) for n in range(20)])
+
+    assert [r.compressed for r in asyncio.run(scenario())] == ["done"] * 20
+
+
+def test_a_failed_compression_gives_its_slot_back(monkeypatch):
+    monkeypatch.setenv("LLMLINGUA_CONCURRENCY", "1")
+    sidecar = _load_sidecar()
+
+    class _Broken:
+        def compress_prompt(self, text, **_kw):
+            raise RuntimeError("model")
+
+    monkeypatch.setattr(sidecar, "_get_compressor", lambda: _Broken())
+    monkeypatch.setattr(sidecar, "_MAX_WAIT_S", 0.1)
+
+    async def scenario():
+        codes = []
+        for n in range(3):
+            with pytest.raises(sidecar.HTTPException) as err:
+                await sidecar.compress(_request(sidecar, n))
+            codes.append(err.value.status_code)
+        return codes
+
+    assert asyncio.run(scenario()) == [500] * 3
+
+
+@pytest.mark.parametrize("env, expected", [(None, 6.0), ("2.5", 2.5), ("0", 0.1)])
+def test_the_waiting_limit_is_read_from_the_environment(monkeypatch, env, expected):
+    monkeypatch.delenv("LLMLINGUA_MAX_WAIT_SECONDS", raising=False)
+    if env is not None:
+        monkeypatch.setenv("LLMLINGUA_MAX_WAIT_SECONDS", env)
+    assert _load_sidecar()._MAX_WAIT_S == expected

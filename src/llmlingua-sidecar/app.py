@@ -31,6 +31,10 @@ _load_lock = threading.Lock()
 # Compressions run in worker threads, this many at once: one CPU instance serves every caller,
 # and more threads would only split it further.
 _COMPRESS_SLOTS = asyncio.Semaphore(max(1, int(os.getenv("LLMLINGUA_CONCURRENCY", "2"))))
+# A call that has not started after this long is refused, uncomputed: the proxy gives up after
+# 10 s, so work started late is finished for nobody. Time, not a count: short texts clear a long
+# queue in time.
+_MAX_WAIT_S = max(0.1, float(os.getenv("LLMLINGUA_MAX_WAIT_SECONDS", "6")))
 
 # Tokens LLMLingua-2 must never drop. Sentence punctuation keeps structure; the
 # date/time/id separators ("-", ":", "/") keep values like "2023-10-18",
@@ -204,13 +208,18 @@ async def compress(req: CompressRequest):
         )
 
     try:
+        await asyncio.wait_for(_COMPRESS_SLOTS.acquire(), _MAX_WAIT_S)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="busy: no compression slot in time") from None
+    try:
         # CPU-bound (and the model load, if startup could not do it): never on the event loop,
         # which keeps /health and the queue of other callers moving.
-        async with _COMPRESS_SLOTS:
-            return await asyncio.to_thread(_compress, req)
+        return await asyncio.to_thread(_compress, req)
     except Exception as exc:
         logger.error("Compression failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"Compression error: {str(exc)}") from exc
+    finally:
+        _COMPRESS_SLOTS.release()
 
 
 def _compress(req: CompressRequest) -> CompressResponse:

@@ -23,6 +23,14 @@ date changes.
 
 ## 2026-12-09
 
+### A busy compressor refuses work it cannot start in time — Bug fix
+With several long chats arriving together, compression calls queued past the 10 s the proxy waits,
+and the compressor still computed them for nobody. A call that has not started within 6 s
+(`LLMLINGUA_MAX_WAIT_SECONDS`) is now refused without being computed; its message is sent as
+written. On a 2-CPU compressor with 8 long chats together more messages were answered in time (145 and 183 of
+240, against 117 and 143), but under overload many are still not compressed.
+Rebuild the compressor to get it.
+
 ### The showcase's tool-loading step is now chosen and measured on every task — Bug fix
 Its first set picked the setting on requests that never asked for four of its twelve tasks. The new set
 (48 requests) puts every task in both halves. Short tool descriptions are no longer part of the setting:
