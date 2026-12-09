@@ -735,7 +735,7 @@ groups:
     # A message holding more than this many DIFFERENT negation or scope words (not, only,
     # unless, up to, before ...) is sent as written without calling the sidecar (0 = call for
     # every message). Its result was almost always refused as unfaithful; skipping gives up
-    # a little of the saving (1.8% of it on five long chats) for fewer calls (17.5%).
+    # a little of the saving (1.4% of it on five long chats) for fewer calls (25%).
     max_qualifier_words: 2
     # Layered composition, opt-in per request: a system message that carries a
     # `layer_context` object (e.g. {"domain": "billing", "task_description": "..."}) has

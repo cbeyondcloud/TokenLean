@@ -38,8 +38,8 @@ ITEMS = 24          # per step
 SEARCH = 8          # the first SEARCH items of each set choose the setting; the rest measure
 # Sets rebuilt after a finding, with their own size and a new draw (the version goes into the
 # seed, so no request of an earlier version can reappear in either split).
-SIZES = {"G16": 48}
-VERSIONS = {"G16": 2}
+SIZES = {"G08": 48, "G16": 48}
+VERSIONS = {"G08": 2, "G16": 2}
 
 ANSWER_STYLE = ("Answer in one to three sentences. Quote exact figures, dates, names and IDs "
                 "from the material as written.")
@@ -278,9 +278,18 @@ def _tool_items(rng, n_tools: int, system_extra: str = "", n_items: int = ITEMS)
     return out
 
 
+def _split_by_task(items: list) -> list:
+    """Each of the 12 tasks appears four times: the first half (every task twice) chooses the
+    setting, the second half (every task twice) measures it. Version 1 had 24 requests with the
+    first 8 as search, so four tasks were never seen when the setting was chosen (#228, #229)."""
+    for i, it in enumerate(items):
+        it["split"] = "search" if i < len(items) // 2 else "measure"
+    return items
+
+
 def g08(rng):
     """An agent offered 40 tools from seven areas; each request needs one of them."""
-    return _tool_items(rng, 40)
+    return _split_by_task(_tool_items(rng, 40, n_items=SIZES["G08"]))
 
 
 def _long_policy(rng) -> str:
@@ -288,17 +297,11 @@ def _long_policy(rng) -> str:
 
 
 def g16(rng):
-    """An agent with every tool the workspace has (42) and a long operating policy.
-
-    48 requests, each of the 12 tasks four times: the first 24 (every task twice) choose the
-    setting, the last 24 (every task twice) measure it. Version 1 had 24 requests with the first
-    8 as search, so four tasks were never seen when the tool limit was chosen (backlog #228)."""
-    n = SIZES["G16"]
-    items = _tool_items(rng, 42, n_items=n)
-    for i, it in enumerate(items):
+    """An agent with every tool the workspace has (42) and a long operating policy."""
+    items = _tool_items(rng, 42, n_items=SIZES["G16"])
+    for it in items:
         it["messages"][0]["content"] += "\n\n" + _long_policy(rng)
-        it["split"] = "search" if i < n // 2 else "measure"
-    return items
+    return _split_by_task(items)
 
 
 def _chat(rng, turns: int, facts_early: list, question: str, filler_paras: int = 2):

@@ -31,7 +31,19 @@ written. On a 2-CPU compressor with 8 long chats together more messages were ans
 240, against 117 and 143), but under overload many are still not compressed.
 Rebuild the compressor to get it.
 
+### The showcase's tool-loading step is now chosen and measured on every task — Bug fix
+Its first set picked the setting on requests that never asked for four of its twelve tasks. The new set
+(48 requests) puts every task in both halves. Short tool descriptions are no longer part of the setting:
+on the new search half they lost a fact. Measured on DeepSeek v4.1 flash: 74.6% saved, no fact lost.
+- **OSS:** `examples/benchmark/` (showcase data and settings).
+
 ## 2026-12-08
+
+### Compression no longer drops "don't", "can't" and other contracted negations — Bug fix
+The check that refuses a compression which loses a "not" or an "only" did not recognise contracted
+negations, so a rule could reach the model without them (110 of 410 compressions used on five long
+test chats had lost one). It now does, with straight or curly apostrophes. This **lowers** the saving:
+prompt tokens removed on those chats fall from 11.26% to 8.51%. Remembered results are recomputed once.
 
 ### A long chat is compressed faster the first time it is seen — Enhancement (OSS)
 The compressor no longer reads the padding it added to each message, and a message with many "not /
