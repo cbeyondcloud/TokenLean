@@ -23,6 +23,13 @@ date changes.
 
 ## 2026-12-09
 
+### Compressed text gets "don't" back after another apostrophe on the line — Bug fix
+The compressor's re-join missed a spaced contraction that followed another apostrophe ("users' don ' t")
+and any contraction written with a left curly quote, so the safety check saw a negation missing and the
+message was sent uncompressed. Both are now put back, only where the original wrote that word. Also
+fixed: on a 200,000-character text full of matches the check re-scanned the original per match (3.7 s).
+- **OSS:** `src/llmlingua-sidecar/app.py`; takes effect when the sidecar image is rebuilt.
+
 ### A busy compressor refuses work it cannot start in time — Bug fix
 With several long chats arriving together, compression calls queued past the 10 s the proxy waits,
 and the compressor still computed them for nobody. A call that has not started within 6 s
