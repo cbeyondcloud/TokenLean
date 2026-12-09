@@ -164,11 +164,13 @@ NOT_SHOWN = {
 # None = no setting both saved tokens and kept the facts; the step is reported with the reason.
 # G16 re-searched 2026-12-03 on its v2 set after the #230 fix ($0.02): max-10 and max-20 both
 # 7.4% (system-prompt compaction only; no request matched enough tools' words to prune).
+# G08 re-searched 2026-12-09 on its v2 set (#229, $0.01): registry 74.6% kept the facts; adding
+# short descriptions (75.0%) lost one more than direct, so the earlier choice no longer holds.
 # The model the frozen settings were chosen on. A figure holds only for the model it was measured
 # on: on other models some of these settings lost facts (#233), so the report names both.
 FROZEN_ON = "openrouter/deepseek/deepseek-v4.1-flash-1017"
 FROZEN: dict = {"G01": "ratio-0.85", "G04": "rule", "G05": "semantic-0.95",
-                "G08": "registry+short-descriptions", "G10": None, "G13": "auto-detect",
+                "G08": "registry", "G10": None, "G13": "auto-detect",
                 "G16": "max-10", "G19": "shipped", "G22": "threshold-0.92", "G26": "at-70",
                 "G28": None}
 NO_SETTING = {
