@@ -30,6 +30,13 @@ message was sent uncompressed. Both are now put back, only where the original wr
 fixed: on a 200,000-character text full of matches the check re-scanned the original per match (3.7 s).
 - **OSS:** `src/llmlingua-sidecar/app.py`; takes effect when the sidecar image is rebuilt.
 
+### The compressor's load limits reach the container, and a refusal is named "busy" in the log — Bug fix
+`LLMLINGUA_CONCURRENCY` and `LLMLINGUA_MAX_WAIT_SECONDS` were read by the compressor but never passed
+to it by the compose file or the GCP deploy, so they could not be changed there. Both now are
+(defaults unchanged: 2 and 6; listed in `.env.template`). When the compressor refuses a call for
+being busy, the proxy log now says "sidecar busy" instead of the outage wording "sidecar unavailable".
+- **OSS:** `docker-compose.yml`, `scripts/gcp/gcp-deploy.sh`, `src/proxy/middleware/g01_compression.py`.
+
 ### A busy compressor refuses work it cannot start in time — Bug fix
 With several long chats arriving together, compression calls queued past the 10 s the proxy waits,
 and the compressor still computed them for nobody. A call that has not started within 6 s

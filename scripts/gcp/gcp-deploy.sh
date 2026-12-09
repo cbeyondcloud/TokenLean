@@ -666,7 +666,7 @@ deploy_services() {
     --cpu-boost \
     --max-instances=1 \
     --timeout=60 \
-    --set-env-vars="LOG_LEVEL=INFO" \
+    --set-env-vars="LOG_LEVEL=INFO,LLMLINGUA_CONCURRENCY=${LLMLINGUA_CONCURRENCY:-2},LLMLINGUA_MAX_WAIT_SECONDS=${LLMLINGUA_MAX_WAIT_SECONDS:-6}" \
     --quiet
   require_private_service llmlingua-svc
 
