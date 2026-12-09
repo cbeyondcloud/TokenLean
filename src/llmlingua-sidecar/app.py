@@ -57,11 +57,13 @@ _FORCE_RESERVE_DIGIT_DEFAULT = os.getenv(
 # and a "5" is never read as the "4,5" the text also contains.
 _CURRENCY = "[$€£₹]"
 _NUMBER = _CURRENCY + r"?\d+(?:[.,:/-]\d+)*%?"
-_WORD = r"(?<![A-Za-z])[A-Za-z]+['’][A-Za-z]*"  # not from mid-word: a long run stays linear
+# The apostrophes text arrives with, the same set the proxy's faithfulness check reads.
+_APOS = "'’‘ʼ´`′＇"
+_WORD = r"(?<![A-Za-z])[A-Za-z]+[" + _APOS + r"][A-Za-z]*"  # not from mid-word: stays linear
 _PLAIN_TOKENS = re.compile(_NUMBER + "|" + _WORD)
 _SPACED_NUMBER = re.compile(
     r"(?:" + _CURRENCY + r"[ 	]*)?\d+(?:[ 	]*[.,:/-][ 	]*\d+)*(?:[ 	]*%)?")
-_SPACED_WORD = re.compile(r"(?<![A-Za-z])([A-Za-z]+)[ 	]*(['’])[ 	]*([A-Za-z]*)")
+_SPACED_WORD = re.compile(r"(?<![A-Za-z])([A-Za-z]+)[ 	]*([" + _APOS + r"])[ 	]*([A-Za-z]*)")
 _TRAILING_GROUP = re.compile(r"[ 	]*[.,:/-][ 	]*\d+(?:[ 	]*%)?$")
 
 
@@ -83,12 +85,19 @@ def _rejoin_split_tokens(original: str, compressed: str) -> str:
         return True
 
     numbers, words = [0], [0]
+    seen = {}
+
+    def written(text):
+        """Whether the original holds this text; one scan per distinct text, not per match."""
+        if text not in seen:
+            seen[text] = text in original
+        return seen[text]
 
     def fix_number(match):
         text, rest = match.group(0), ""
         while True:
             joined = re.sub(r"[ 	]+", "", text)
-            if (joined == text or text not in original) and take(joined, numbers):
+            if (joined == text or not written(text)) and take(joined, numbers):
                 return joined + rest
             cut = _TRAILING_GROUP.search(text)  # "$ 1, 200, 15": try "$ 1, 200" and keep ", 15"
             if not cut or cut.start() == 0:
@@ -96,15 +105,28 @@ def _rejoin_split_tokens(original: str, compressed: str) -> str:
             text, rest = text[:cut.start()], text[cut.start():] + rest
 
     def fix_word(match):
+        """(text, end): the text for compressed[match.start():end]. Only a word whose mark is put
+        back on its own ends at the mark, so its tail is read again as the head of the next
+        word; a spaced word that cannot be put back is left whole, as quoted words are."""
         spaced = match.group(0)
         head, mark, tail = match.groups()
         # "don ' t" is one word; "days ' written" is "days'" then a word
-        for joined, rest in ((head + mark + tail, ""), (head + mark, " " + tail if tail else "")):
-            if take(joined, words):  # a spaced form the original itself has is only counted
-                return spaced if spaced in original else joined + rest
-        return spaced
+        if take(head + mark + tail, words):  # a spaced form the original itself has is only counted
+            return (spaced if written(spaced) else head + mark + tail), match.end()
+        if tail and take(head + mark, words):
+            return head + mark, match.end(2)
+        return spaced, match.end()
 
-    return _SPACED_WORD.sub(fix_word, _SPACED_NUMBER.sub(fix_number, compressed))
+    text = _SPACED_NUMBER.sub(fix_number, compressed)
+    out, pos = [], 0
+    while True:
+        match = _SPACED_WORD.search(text, pos)
+        if not match:
+            break
+        replacement, end = fix_word(match)
+        out += [text[pos:match.start()], replacement]
+        pos = end
+    return "".join(out) + text[pos:]
 
 
 # Bounds on one request. The sidecar runs a single CPU instance, so one oversized text

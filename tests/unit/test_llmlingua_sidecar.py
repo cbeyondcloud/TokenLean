@@ -450,3 +450,38 @@ def test_the_waiting_limit_is_read_from_the_environment(monkeypatch, env, expect
     if env is not None:
         monkeypatch.setenv("LLMLINGUA_MAX_WAIT_SECONDS", env)
     assert _load_sidecar()._MAX_WAIT_S == expected
+
+
+# --- #252: a contraction after another apostrophe on the line, and the left curly quote ---------
+
+@pytest.mark.parametrize("original, spaced, expected", [
+    ("The users' don't policy applies.", "The users' don ' t policy applies.",
+     "The users' don't policy applies."),
+    ("James' can’t rule holds.", "James' can ’ t rule holds.", "James' can’t rule holds."),
+    ("We don‘t agree.", "We don ‘ t agree.", "We don‘t agree."),
+    ("Both users' and admins' don't count.", "users ' and admins ' don ' t count.",
+     "users' and admins' don't count."),
+    ("45 days' written notice", "45 days ' written notice", "45 days' written notice"),
+])
+def test_a_contraction_after_another_apostrophe_or_with_a_left_quote_is_put_back(
+        original, spaced, expected):
+    sidecar = _load_sidecar()
+    assert sidecar._rejoin_split_tokens(original, spaced) == expected
+
+
+def test_a_contraction_the_original_never_wrote_is_not_made_up():
+    sidecar = _load_sidecar()
+    assert sidecar._rejoin_split_tokens("The users' dont policy.", "users' don ' t policy") == \
+        "users' don ' t policy"
+
+
+def test_many_spaced_contractions_and_figures_are_put_back_in_linear_time():
+    """A 200,000-character text full of matches: the original is not re-scanned per match."""
+    import time
+    sidecar = _load_sidecar()
+    original = "don't 1,200 " * 17000
+    compressed = "don ' t 1 , 200 " * 17000
+    started = time.perf_counter()
+    out = sidecar._rejoin_split_tokens(original, compressed)
+    assert time.perf_counter() - started < 1.5
+    assert out.startswith("don't 1,200 don't 1,200 ")
