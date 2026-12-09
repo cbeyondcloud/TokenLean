@@ -3,7 +3,7 @@
     "G01.jsonl": "0a837584f055cac10028956594ff86d4db07598e509f5a319b36a15ffb0e4588",
     "G04.jsonl": "f662f9bf17a02cae597d354faa741e19067a7f2a43b30abd3c0a08aa10b7a294",
     "G05.jsonl": "aaf47b34d7db2ee7930ab4db1a10a656c1949341a62d9ad334c0f2ccb733bd7f",
-    "G08.jsonl": "7942383a2376ecf6e29de278f22ddeb78e131d693e00e0719a2593cecc370278",
+    "G08.jsonl": "a1d6e1adbd343c1daa2a90a06d10ca0d48006e99badf57c605c8ed7797ad6ae1",
     "G10.jsonl": "f66b8cbbe04840dbafafb21bc4f95d3d2e21be94b08a92f64b9790a9ad724e26",
     "G13.jsonl": "26823088c8884f4eca1461ed8f74aca8576e822cae617ed49be1d92479327957",
     "G16.jsonl": "ec869a7e07f9a072d1e27edd19d19816ee887bc73d02c27eab81d24efa7e6da0",
@@ -18,9 +18,11 @@
   "search_items": 8,
   "seed": 20261203,
   "sizes": {
+    "G08": 48,
     "G16": 48
   },
   "versions": {
+    "G08": 2,
     "G16": 2
   }
 }

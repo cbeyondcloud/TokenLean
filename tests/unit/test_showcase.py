@@ -432,21 +432,23 @@ def test_frozen_settings_are_real_grid_labels_and_every_step_is_decided():
     assert set(measured) == {k for k, v in sc.FROZEN.items() if v}
 
 
-def test_g16_search_and_measure_each_cover_every_task():
-    """Backlog #228: version 1 chose the tool limit on 8 requests that never asked for four of
-    the twelve tasks. Both splits now hold every task twice, from a new draw."""
-    items = bs.build()["G16"]
+@pytest.mark.parametrize("step", ["G08", "G16"])
+def test_tool_search_and_measure_each_cover_every_task(step):
+    """Backlogs #228 and #229: version 1 chose the setting on 8 requests that never asked for
+    four of the twelve tasks. Both splits now hold every task twice, from a new draw."""
+    items = bs.build()[step]
     tasks = set(bs.TOOL_TASKS)
     for split in ("search", "measure"):
         got = [i["expected_tool"] for i in items if i["split"] == split]
         assert set(got) == tasks and len(got) == 2 * len(tasks)
 
 
-def test_g16_v2_shares_no_tool_list_with_v1():
+@pytest.mark.parametrize("step", ["G08", "G16"])
+def test_tool_set_v2_shares_no_tool_list_with_v1(step):
     """The version goes into the seed, so no v1 request reappears in either split."""
     import random
-    v1 = bs.g16(random.Random(f"{bs.SEED}-G16"))
-    v2 = bs.build()["G16"]
+    v1 = bs.BUILDERS[step](random.Random(f"{bs.SEED}-{step}"))
+    v2 = bs.build()[step]
     key = lambda it: tuple(t["function"]["name"] for t in it["tools"])
     assert not {key(i) for i in v1} & {key(i) for i in v2}
 

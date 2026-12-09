@@ -21,6 +21,14 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-09
+
+### The showcase's tool-loading step is now chosen and measured on every task — Bug fix
+Its first set picked the setting on requests that never asked for four of its twelve tasks. The new set
+(48 requests) puts every task in both halves. Short tool descriptions are no longer part of the setting:
+on the new search half they lost a fact. Measured on DeepSeek v4.1 flash: 74.6% saved, no fact lost.
+- **OSS:** `examples/benchmark/` (showcase data and settings).
+
 ## 2026-12-08
 
 ### Compression no longer drops "don't", "can't" and other contracted negations — Bug fix
