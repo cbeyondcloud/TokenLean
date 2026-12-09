@@ -32,8 +32,13 @@ from typing import Any, Callable, Dict, Iterable, List, Optional
 # ─── Removal rules (from caveman-shrink, narrowed: see the design notes) ──────
 # `\b` treats '-' as a boundary, so each word is bounded by "neither a word character
 # nor a hyphen" instead, which leaves hyphenated compounds whole.
+# The apostrophes text arrives with besides the straight one: curly (either way round), modifier,
+# the two accent keys people type instead, prime and full width. The faithfulness check in
+# g01_compression and the sidecar's re-join spell the same set.
+APOSTROPHE_VARIANTS = "’‘ʼ´`′＇"
+_APOS_CLASS = "['" + APOSTROPHE_VARIANTS + "]"
 _FILLERS = re.compile(
-    r"(?<!not )(?<!n't )(?<!n’t )(?<!never )"   # "not just" / "isn't really" stay
+    r"(?<!not )(?<!n" + _APOS_CLASS + r"t )(?<!never )"   # "not just" / "isn't really" stay
     r"(?<![\w-])(?:just|really|basically|actually|simply|quite|very|essentially|literally)(?![\w-])",
     re.IGNORECASE,
 )
