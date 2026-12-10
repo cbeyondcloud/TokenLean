@@ -35,7 +35,7 @@ defusedxml==0.7.1
     # via nltk
 fastapi==0.142.2
     # via -r requirements.in
-filelock==4.2.11
+filelock==4.4.2
     # via
     #   huggingface-hub
     #   torch

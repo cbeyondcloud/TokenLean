@@ -63,7 +63,7 @@ fastapi==0.142.2
     #   routellm
 fastuuid==0.14.0
     # via litellm
-filelock==4.2.11
+filelock==4.4.2
     # via
     #   -r requirements.in
     #   datasets

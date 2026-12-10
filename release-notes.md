@@ -23,6 +23,12 @@ date changes.
 
 ## 2026-12-10
 
+### filelock updated to clear its security advisory — Bug fix
+`filelock` moves from 4.2.11 to 4.4.2 in the proxy, both sidecars that carry it and the document
+pipeline, and the floor in `requirements.in` is now 4.3.0, the first fixed release (low-severity
+advisory on its read-write locks). No other package version changes.
+- **OSS:** the four `requirements.txt` lockfiles; rebuild the images to get it.
+
 ### Benchmark figures that did not hold up are no longer quoted — Bug fix
 Three public documents gave different agentic and blend figures, and recent runs matched none of them
 (the agentic result swings widely on 15 episodes; the cold prose figure was higher than measured).
