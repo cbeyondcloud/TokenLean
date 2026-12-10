@@ -20,6 +20,7 @@ from middleware import RequestContext
 from middleware import cache_floor
 from middleware import compression_cache
 from middleware import langfuse_tracing
+from middleware.prose_compress import APOSTROPHE_VARIANTS as _APOSTROPHE_VARIANTS
 from middleware.prose_compress import compress_text as _prose_compress_text
 from middleware.prose_compress import protected_segments as _protected_segments
 from savings.calculator import count_messages_tokens
@@ -210,9 +211,7 @@ _SCOPE_LIMITERS = frozenset({
 # that had preserved every actual bound — a false positive found by this guard's own tests.
 _MEANING_CRITICAL = _NEGATIONS | _SCOPE_LIMITERS
 _WORD_RE = _re.compile(r"[a-z0-9']+")
-# The apostrophes text actually arrives with: curly (either way round), modifier, the two
-# accent keys people type instead, prime and full width.
-_APOSTROPHES = str.maketrans("’‘ʼ´`′＇", "'" * 7)
+_APOSTROPHES = str.maketrans(_APOSTROPHE_VARIANTS, "'" * len(_APOSTROPHE_VARIANTS))
 # "shouldn't've" is the negation "shouldn't" with a tail.
 _AFTER_NEGATION_RE = _re.compile(r"(?<=n't)'[a-z]+")
 
