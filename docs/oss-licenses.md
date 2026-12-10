@@ -30,7 +30,7 @@ All **Python package dependencies** used by the Token Optimisation proxy. Every 
 | prometheus-client | >=0.20.0 | Apache-2.0 AND BSD-2-Clause | Metrics exposition |
 | instructor | >=1.3.0 | MIT | Structured LLM output |
 | jsonschema | >=4.20.0 | MIT | G11 output JSON-schema validation |
-| filelock | >=4.2.1 | MIT | Security floor on a transitive dependency (not imported) |
+| filelock | >=4.3.0 | MIT | Security floor on a transitive dependency (not imported) |
 | pillow | >=13.0.0 | MIT-CMU | Security floor on a transitive dependency (not imported) |
 | pyasn1 | >=0.6.5 | BSD-2-Clause | Security floor on a transitive dependency (not imported) |
 | opentelemetry-api | >=1.45.2 | Apache-2.0 | Security floor on a transitive dependency (not imported) |
