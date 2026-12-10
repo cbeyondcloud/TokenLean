@@ -358,12 +358,12 @@ warm burst — every original precedes its repeats):
 - **prose / reasoning** (`--workload standard`, cold) — first-occurrence items with **G05 caching
   bypassed**. Savings come only from the *stateless* optimisations (compression, routing, pruning,
   lazy tools). The **indisputable floor** — nobody can claim we shaped the data. Genuinely low on
-  the small, stateless recognized-Q&A items (~2–4%; the internal 38% prose figure comes from
+  the small, stateless recognized-Q&A items (the internal 38% prose figure comes from
   production-scale documents, not one-line questions). One **disclosed** `ops` profile (verbose
   DevOps payloads — pasted JSON/logs/config, flagged in `DATA_LICENSES.md` as **not** a recognized
   benchmark) is included alongside them because the recognized Q&A sets are too small/stateless to
-  exercise the **structured-pruning (G19) / dedup (G22)** levers on a first-ask; those payloads read
-  ~43% and lift the combined prose lever to ~8%. We report whatever `ops` yields — it is never tuned.
+  exercise the **structured-pruning (G19) / dedup (G22)** levers on a first-ask. We report whatever
+  `ops` yields — it is never tuned.
 - **cache** (`--workload cache`) — a **disclosed** warm-repeat burst (verbatim repeats, L1 exact-match
   via `x_cache_semantic:false`) that reproduces the caching lever at **0 quality loss**.
 - **agentic** (`--workload agentic`) — a multi-turn BFCL tool loop run on both arms. It reproduces
@@ -374,7 +374,6 @@ warm burst — every original precedes its repeats):
   `DATA_LICENSES.md`). The response-side tool-output-projection lever (G14/G15) still
   **structurally cannot fire in a live single-loop A/B** — it reads a `function.result` field a
   live model never emits — so this slice remains below the internal 46%, disclosed, not hidden.
-  **The previously published ~12% predates the result-sizing change and is awaiting re-run.**
 
 **And one probe that is deliberately NOT a savings workload:**
 
@@ -401,12 +400,11 @@ items flip under model nondeterminism even at temperature-0), so treat them as b
 | Workload | Token savings | Notes |
 |---|---|---|
 | cache | **90–93%** | warm repeats served locally; 0 fact drops on both runs |
-| agentic | **21–27%** (n=2) | tool-catalogue pruning (G08/G16) **plus** request-side pruning of the tool results, which only became measurable once the mocked results were realistically sized (2026-09-10). The previously published ~12% was measured against twelve-token stubs. 2–4 of 15 episodes drop a tool the direct arm called (`multi_turn_base_52` and `_55` every run, others intermittently) |
-| prose (cold, recognized Q&A) | **~2.5%** default · **~3.6%** with `--compress-user` | stateless floor on public items; see the two-sided note below |
-| ops (cold, production-shaped) | **44.0%** default · **42.8%** with `--compress-user` | G19/G22 structured-pruning on verbose DevOps payloads; disclosed **non**-benchmark |
+| agentic | not quoted | tool-catalogue pruning (G08/G16) plus request-side pruning of the tool results. Swings too much between runs on 15 episodes to state a figure, and some episodes drop a tool the direct arm called |
+| prose (cold, recognized Q&A) | not quoted | stateless floor on public items; low |
+| ops (cold, production-shaped) | not quoted | G19/G22 structured pruning on verbose DevOps payloads; disclosed **non**-benchmark |
 | reasoning (cold) | **0.3%** | reasoning traffic barely compresses — honest |
-| combined prose lever | **8%** default · **9%** with `--compress-user` | `rag`+`chat`+`ops` cold, the figure the blend consumes |
-| **illustrative blend** | **34.4–36.0%** | disclosed weighted average (`--weights` tunable), **not** a headline |
+| **illustrative blend** | not quoted | disclosed weighted average (`--weights` tunable), **not** a headline |
 | provider cache read/write | **read 91.0% direct · 90.6% proxy** · write **not reported by OpenAI** | `--workload provider-cache`, measured 2026-09-16 on `gpt-4o-mini`, 12 calls per arm, $0.046. Absolute: direct 140,800 cache-read of 154,650 prompt tokens; proxy 136,576 of 150,786. **Not a savings figure and not in the blend.** See the two findings below |
 
 Measured 2026-09-10 on `gpt-4o-mini` at temperature-0, one run per side, $0.19 total. Both sides
@@ -435,20 +433,20 @@ synonyms is loose enough to manufacture passes; so it is reported as a regressio
 here rather than graded away.
 
 **What the opt-in actually bought, and cost.** Turning compression on moved the combined prose
-lever from 8% to 9% — about one point — and **dropped two checked facts that the default side kept**
+lever by about a point and **dropped two checked facts that the default side kept**
 (`ops-0001` lost the retry count `5`; `ops-0007` lost `insufficient memory`). It also made the `ops`
-profile slightly *worse* on tokens, 44.0% down to 42.8%. On this corpus the opt-in is a bad trade,
+profile slightly *worse* on tokens. On this corpus the opt-in is a bad trade,
 which is consistent with it shipping off. That is the whole point of publishing both sides: the
 compressed number is not the better number.
 
 **Run-to-run variance is real and larger than that gap.** The two runs differ on slices
-`--compress-user` does not touch at all — agentic read 26.9% then 21.4%, cache 93.2% then 90.3%.
+`--compress-user` does not touch at all — the agentic slice most, cache from 93.2% to 90.3%.
 Treat every figure above as a band, and never compare a one-point difference across two runs.
 
 
 The **illustrative blend** (`--workload full`) is `Σ wᵢ·savingᵢ` over the reproducible parts, with
 default balanced weights `cache=0.30 prose=0.35 agentic=0.20 reasoning=0.15` echoed (with citations)
-into `ab_results.json`; the **prose lever** is the combined `rag`+`chat`+`ops` cold savings (≈8%). It
+into `ab_results.json`; the **prose lever** is the combined `rag`+`chat`+`ops` cold savings. It
 lands **below the internal 54.1% by construction** — agentic is only partially live-reproducible and
 the recognized public prose payloads are small — and **we never tune the weights (or the `ops` data)
 to hit a target**: change the weights with `--weights` and recompute the blend yourself.

@@ -227,7 +227,7 @@ blend is derived arithmetic (see below).
   The cold pass also carries one **disclosed** `ops` profile — verbose DevOps payloads (pasted
   JSON/logs/config) flagged in `DATA_LICENSES.md` as **not** a recognized benchmark — because the
   small recognized-Q&A items don't exercise the **structured-pruning (G19) / dedup (G22)** levers on
-  a first-ask. `ops` reads ~43% and lifts the combined prose lever (`rag`+`chat`+`ops`) to ~8%; it is
+  a first-ask. It is part of the combined prose lever (`rag`+`chat`+`ops`) and is
   facts-gated and never tuned to a target.
 - **cache** — a **disclosed** warm-repeat burst from `cache_schedule.json` (verbatim repeats, L1
   exact-match via `x_cache_semantic:false`) that reproduces the caching lever at **0 quality loss**.
@@ -235,8 +235,8 @@ blend is derived arithmetic (see below).
 - **agentic** — a multi-turn BFCL tool loop (`agentic_dataset.jsonl`) run on both arms via
   `run_episode`. Reproduces the **tool-catalogue-pruning** lever (G08/G16) only; the larger
   tool-output-projection lever (G14/G15) **structurally cannot fire in a live single-loop A/B** (it
-  acts on `role:"tool"` results a live model never inlines), so this reads ~12% (run-variable 7–22% over 7 runs
-  under model nondeterminism) vs the internal 46% — disclosed, not hidden. Graded by a **relative
+  acts on `role:"tool"` results a live model never inlines), so it reads below the internal 46% and swings
+  widely between runs under model nondeterminism — disclosed, not hidden. Graded by a **relative
   tool-trajectory gate** (the proxy arm's tool calls must cover the direct arm's, minus forbidden)
   alongside the answer facts gate.
 
@@ -466,12 +466,11 @@ ones in each source's seeded order.
 `Σ wᵢ·savingᵢ` over `{cache, agentic, prose, reasoning}` — with default balanced weights
 `cache=0.30 prose=0.35 agentic=0.20 reasoning=0.15`, overridable via
 `--weights cache=..,agentic=..,prose=..,reasoning=..`. The weights + their citations are echoed into
-`ab_results.json` under `meta.blend` (the **prose** lever = combined `rag`+`chat`+`ops` cold savings,
-≈8%). There is **no authoritative token-level split of enterprise LLM traffic**, so the defaults are
+`ab_results.json` under `meta.blend` (the **prose** lever = combined `rag`+`chat`+`ops` cold savings). There is **no authoritative token-level split of enterprise LLM traffic**, so the defaults are
 labelled **ILLUSTRATIVE** — never tuned to land on a target. The blend lands **below the internal
 54.1% by construction** (agentic only partially live-reproducible; recognized public prose payloads
-are small/stateless); recompute it with your own weights to see the sensitivity. On OpenAI at the
-default weights it prints **~32%** (31–34% across runs, inheriting the agentic lever's spread).
+are small/stateless); recompute it with your own weights to see the sensitivity. No blend figure is quoted
+here: it inherits the agentic lever's spread.
 
 ---
 
