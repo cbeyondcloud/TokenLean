@@ -21,6 +21,15 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-10
+
+### Benchmark figures that did not hold up are no longer quoted — Bug fix
+Three public documents gave different agentic and blend figures, and recent runs matched none of them
+(the agentic result swings widely on 15 episodes; the cold prose figure was higher than measured).
+The README and the two benchmark guides now quote only the cache, reasoning and provider-cache results
+and say to run the benchmark for the rest. Prompt compression's saving is described as varying with traffic.
+- **OSS:** `README.md`, `examples/benchmark/README.md`, `examples/benchmark/run_ab.md`.
+
 ## 2026-12-09
 
 ### Compressed text gets "don't" back after another apostrophe on the line — Bug fix
