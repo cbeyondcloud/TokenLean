@@ -9,11 +9,13 @@ Authentication: Bearer <proxy-key>  (issued per developer/team, stored in Secret
 """
 import asyncio
 import copy
+import ast
 import json
 import logging
 import os
 import re
 import time
+import warnings
 import uuid
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Dict, Optional, Tuple
@@ -32,6 +34,8 @@ import litellm
 # (multi-provider) instead of 400-ing. The adapter's unsupported_params() is the explicit
 # belt for OpenAI-compatible custom providers litellm can't introspect.
 litellm.drop_params = True
+# litellm prints "Provider List" and debug hints into the log; errors still raise.
+litellm.suppress_debug_info = True
 
 from auth.api_key_manager import (
     validate_proxy_key, is_admin_key, is_gateway_key, is_suspended,
@@ -1360,6 +1364,8 @@ _SECRET_KV_RE = re.compile(
     r"\s*[=:]\s*\S+"
 )
 _SECRET_TOKEN_RE = re.compile(r"\b(sk|tok|rk|pk)-[A-Za-z0-9_\-]{6,}", re.IGNORECASE)
+_SECRET_BEARER_RE = re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=\-]{8,}")
+_SECRET_GOOGLE_KEY_RE = re.compile(r"\bAIza[A-Za-z0-9_\-]{20,}")
 
 
 def _redact_secrets(text: Any) -> str:
@@ -1368,9 +1374,77 @@ def _redact_secrets(text: Any) -> str:
         s = str(text)
     except Exception:
         return "<unprintable>"
+    # The bearer pass goes first: "Authorization: Bearer <token>" would otherwise match the
+    # key=value pattern on the word "Bearer" and leave the token itself behind.
+    s = _SECRET_BEARER_RE.sub(lambda m: f"{m.group(1)} <redacted>", s)
     s = _SECRET_KV_RE.sub(lambda m: f"{m.group(1)}=<redacted>", s)
     s = _SECRET_TOKEN_RE.sub(lambda m: f"{m.group(1)}-<redacted>", s)
+    s = _SECRET_GOOGLE_KEY_RE.sub("AIza-<redacted>", s)
     return s
+
+
+# The provider's own explanation, inside litellm's wrapper text. OpenAI-style errors nest it
+# as {'error': {'message': ...}} (a Python repr, so quoted with ' or "), Anthropic's and
+# Gemini's as JSON; the LAST `message` is the innermost, i.e. the provider's.
+_PROVIDER_MESSAGE_RE = re.compile(
+    r"""["']message["']\s*:\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
+_PROVIDER_MESSAGE_MAX = 1000
+# Wordings of "the prompt is longer than the model's window" that litellm does not always
+# classify (a plain BadRequestError from OpenRouter, for one).
+_TOKEN_COUNT_RE = re.compile(r"\d{4,}")   # a refusal about size quotes the sizes
+_OVER_WINDOW_RE = re.compile(
+    r"(?i)context[ _-]?(length|window)|maximum context|prompt is too long|too many tokens"
+    r"|reduce the length")
+
+
+def _provider_error_message(text: Any) -> str:
+    """The provider's own explanation of why it refused a request, or "" when none can be
+    read out. Only text found INSIDE the provider's error object is returned, never the
+    wrapper around it: that wrapper can embed the endpoint and credentials (item 12), and
+    what is left is scrubbed too."""
+    try:
+        found = _PROVIDER_MESSAGE_RE.findall(str(text or ""))
+    except Exception:
+        return ""
+    if not found:
+        return ""
+    quoted = found[-1]
+    message = None
+    if quoted.startswith('"'):
+        try:
+            message = json.loads(quoted)            # JSON (Anthropic, Gemini)
+        except Exception:
+            message = None
+    if message is None:
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")      # an invalid escape only warns
+                message = ast.literal_eval(quoted)   # a Python repr (OpenAI via litellm)
+        except Exception:
+            message = quoted[1:-1]
+    if not isinstance(message, str):
+        return ""
+    return _redact_secrets(" ".join(message.split())).strip()[:_PROVIDER_MESSAGE_MAX]
+
+
+def _caller_refusal(exc: BaseException) -> Optional[tuple]:
+    """``(code, message)`` when the provider refused the request because of what the CALLER
+    sent, else None. Deliberately narrow: litellm raises BadRequestError for operator faults
+    as well (a Gemini project with the API switched off, Anthropic's "credit balance is too
+    low", an unknown provider), whose text names the operator's project or billing and is
+    not the caller's business. Those stay a 502. What is passed on: a prompt over the
+    model's window, and a content-policy refusal."""
+    if not isinstance(exc, litellm.exceptions.BadRequestError):
+        return None
+    why = _provider_error_message(getattr(exc, "message", None) or str(exc))
+    if isinstance(exc, litellm.exceptions.ContextWindowExceededError) or (
+            _OVER_WINDOW_RE.search(why) and _TOKEN_COUNT_RE.search(why)):
+        return "context_length_exceeded", (
+            why or "The prompt is longer than the model's context window.")
+    if isinstance(exc, litellm.exceptions.ContentPolicyViolationError):
+        return "content_policy_violation", (
+            why or "The provider refused the content of this request.")
+    return None
 
 
 def _record_outcome(ctx, start_ts: float, status: str, response=None) -> None:
@@ -2749,9 +2823,25 @@ async def _serve_request_core(
     except Exception as exc:
         # Item 12: never echo the raw upstream exception to the client (it can embed the
         # api_key/base_url) and redact secrets from the log line too.
-        logger.error("LLM call failed: %s", _redact_secrets(exc))
+        _refusal = _caller_refusal(exc)
+        if _refusal is None:
+            logger.error("LLM call failed: %s", _redact_secrets(exc))
+        else:
+            logger.warning("[%s] provider refused the request: %s", request_id,
+                           _redact_secrets(exc))
         ctx.llm_elapsed_ms += (time.time() - _llm_start) * 1000
         _emit_resilience_metrics(ctx)
+        if _refusal is not None:
+            # The provider refused THIS request because of what the caller sent (a prompt
+            # over the model's window, a content-policy refusal). That is not an upstream
+            # outage, so it is not a 502, and the provider's explanation is what lets the
+            # caller fix it. Only reached for the first target: the resilience layer
+            # re-raises a non-retryable error there unchanged. Never billed, never retried.
+            langfuse_tracing.finish_trace(ctx, None)
+            _record_outcome(ctx, _request_start, "400")
+            return JSONResponse(status_code=400, content={"error": {
+                "message": _refusal[1], "type": "invalid_request_error", "code": _refusal[0],
+            }})
         _record_outcome(ctx, _request_start, "502")
         raise HTTPException(status_code=502, detail="LLM provider error (upstream call failed)") from exc
 

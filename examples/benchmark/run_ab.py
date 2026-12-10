@@ -452,7 +452,12 @@ def _norm_tool_calls(raw) -> list:
             fn = getattr(tc, "function", None)
             name = getattr(fn, "name", None)
             args = getattr(fn, "arguments", None)
-        out.append({"id": tid, "function": {"name": name or "", "arguments": args or "{}"}})
+        rec = {"id": tid, "function": {"name": name or "", "arguments": args or "{}"}}
+        if isinstance(fn, dict) and "result" in fn:
+            # The proxy ran this tool itself (context reuse's retrieve) and attached the
+            # result for the caller's agent loop to send back.
+            rec["function"]["result"] = fn["result"]
+        out.append(rec)
     return out
 
 
@@ -504,6 +509,7 @@ def direct_litellm_model(spec: dict, env: dict) -> str:
 def call_direct(litellm_model: str, messages: list, max_tokens: int, tools: list = None,
                 api_base: str = None, api_key: str = None) -> dict:
     import litellm
+    litellm.suppress_debug_info = True  # else "Provider List" prints between progress lines
     max_tokens = reasoning_headroom_budget(litellm_model, max_tokens)
     kw = {"model": litellm_model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
     if tools:
@@ -645,7 +651,7 @@ def call_proxy(base_url: str, api_key: str, model: str, messages: list, max_toke
     tcs = _norm_tool_calls(msg.get("tool_calls") or [])
     return {"content": content, "prompt_tokens": prompt_tokens,
             "completion_tokens": completion_tokens, "routed_model": routed,
-            "cache_hit": cache_hit, "tool_calls": tcs,
+            "cache_hit": cache_hit, "bypassed": bool(opt.get("bypassed")), "tool_calls": tcs,
             "finish_reason": choice.get("finish_reason") or "",
             # The proxy discloses both halves of provider cache billing in _token_opt.
             "cache_read_tokens": cache_read,
@@ -1206,7 +1212,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=["cold", "replay", "both"], default="both")
     ap.add_argument("--workload",
                     choices=["standard", "cache", "agentic", "provider-cache", "full",
-                             "trajectories"],
+                             "trajectories", "steps", "showcase"],
                     default="standard",
                     help="'standard' = cold+replay on the neutral mix (<$1); 'cache' = disclosed "
                          "warm-cache burst (~90%%); 'agentic' = multi-turn tool-loop episodes; "
@@ -1217,7 +1223,32 @@ def main() -> int:
                          "'full' = ALL levers + the illustrative production-mix blend (costs more); "
                          "'trajectories' = recorded agent sessions replayed step by step "
                          "(build_trajectory_dataset.py first) — its own ranked rows, never "
-                         "part of `full` or the blend")
+                         "part of `full` or the blend; "
+                         "'steps' = the recorded sessions per proxy step and blended, one tenant "
+                         "per arm (pin_config.py --profile steps first; see step_workload.py); "
+                         "'showcase' = each step on traffic built for it, at its best setting "
+                         "that keeps the facts (pin_config.py --profile showcase first; see "
+                         "showcase.py)")
+    ap.add_argument("--showcase-stage", default="measure", choices=["search", "measure", "quick"],
+                    help="showcase: 'search' picks each step's setting on the search items; "
+                         "'measure' runs the chosen settings on the rest; 'quick' a few of those")
+    ap.add_argument("--showcase-steps", default="",
+                    help="showcase: run only these steps, comma-separated (e.g. G16,G19)")
+    ap.add_argument("--showcase-answer-tokens", type=int, default=0,
+                    help="showcase: answer budget per request (default 4000); raise it for a "
+                         "reasoning model that runs out before answering")
+    ap.add_argument("--model", default=os.environ.get("AB_MODEL", ""),
+                    help="showcase: the model under test (default: the first provider with a key)")
+    ap.add_argument("--provider", default="",
+                    help="showcase: the provider serving --model, when the name does not say")
+    ap.add_argument("--stage", default="final", choices=["quick", "calibrate", "final"],
+                    help="steps: 'quick' = two sessions per scenario, every arm; 'calibrate' = "
+                         "the calibration sets, to choose the recommended settings; 'final' = "
+                         "the published set")
+    ap.add_argument("--dry-run-cost", action="store_true",
+                    help="steps: print the bill per arm and exit; nothing is sent")
+    ap.add_argument("--config-file", default="",
+                    help="steps: the proxy's pinned config (default config/config.yaml)")
     ap.add_argument("--scenarios", default="",
                     help="trajectories: comma list of scenario profiles to run (default: all built)")
     ap.add_argument("--dataset-file", default="",
@@ -1280,7 +1311,7 @@ def main() -> int:
     if httpx is None:
         return _fail("httpx is required — pip install httpx")
     # --report-only re-reads a run log and calls nothing, so it needs no key.
-    if not args.api_key and not args.report_only:
+    if not args.api_key and not args.report_only and not args.dry_run_cost:
         return _fail("set --api-key (or PROXY_API_KEY) to your proxy key (tok-...)")
     if not DATASET.exists() or not SCHEDULE.exists():
         return _fail("dataset artifacts missing — run build_public_dataset.py first")
@@ -1290,6 +1321,12 @@ def main() -> int:
     if args.workload == "trajectories":
         import trajectory_workload      # noqa: E402 — only this workload needs it
         return trajectory_workload.run(args, prices, env)
+    if args.workload == "steps":
+        import step_workload            # noqa: E402 — only this workload needs it
+        return step_workload.run(args, prices, env)
+    if args.workload == "showcase":
+        import showcase                 # noqa: E402 — only this workload needs it
+        return showcase.run(args, prices, env)
     detected = detect_providers(env)
 
     if args.providers == "all":

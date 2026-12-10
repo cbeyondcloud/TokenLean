@@ -112,6 +112,7 @@ config/config.yaml
 config/config.roi-openai.yaml
 config/adaptive_bypass_rules.yaml
 config/bypass-rules.yaml
+config/benchmark-showcase-tool-registry.yaml
 config/cascade-test.yaml
 config/local-keys.json.backup.*
 # Runtime derivatives of the (gitignored) live config — the ablation harness's

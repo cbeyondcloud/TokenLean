@@ -22,7 +22,6 @@ anyio==4.14.2
     # via
     #   httpx
     #   langfuse
-    #   litellm
     #   openai
     #   starlette
     #   watchfiles
@@ -93,7 +92,7 @@ fastembed==0.9.1
     # via -r requirements.in
 fastuuid==0.14.0
     # via litellm
-filelock==4.2.11
+filelock==4.4.2
     # via
     #   -r requirements.in
     #   huggingface-hub
@@ -191,7 +190,6 @@ httpx[http2]==0.28.1
 huggingface-hub==1.26.1
     # via
     #   fastembed
-    #   litellm
     #   sentence-transformers
     #   tokenizers
     #   transformers
@@ -323,7 +321,6 @@ packaging==24.2
     # via
     #   huggingface-hub
     #   langfuse
-    #   litellm
     #   onnxruntime
     #   spacy
     #   thinc

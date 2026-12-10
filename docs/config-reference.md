@@ -617,6 +617,7 @@ configured; add more here. See [extensibility.md](extensibility.md) for the full
 | `supports_reasoning` | Generic: opt in to reasoning-param injection (default off) |
 | `reasoning_models` | Optional list narrowing which of this provider's models actually reason. Every Claude model reports reasoning-capable by default, so this is the only way to say "my simple tier must not think" on a provider where reasoning is a request parameter rather than a separate model. Never widens: a model the adapter rejects stays rejected. |
 | `can_disable_reasoning` | Generic only: assert that omitting the reasoning param genuinely stops this endpoint reasoning. Default `false` so the proxy under-claims rather than reporting a saving it cannot demonstrate. |
+| `no_reasoning_params` | Params the proxy's own summary calls (G10 history compaction, G26 context budget) add to ask this provider not to reason, merged into the call as written, e.g. OpenRouter `{extra_body: {reasoning: {enabled: false}}}` (shipped in the template). Without it the adapter's own `off` mapping is used (Gemini `thinking_budget: 0`; nothing for Anthropic and OpenAI). Never applied to the caller's own requests. |
 | `min_cacheable_tokens` | Smallest prompt this provider will cache a prefix for; `0` (the default for a provider that omits it) leaves every dependent feature inert. Consulted only when `groups.G1_compression.preserve_cacheable_prefix` is on. |
 | `min_cacheable_tokens_by_model` | Per-model override of the above. **Every key is a prefix match, with or without a trailing `*`** — `gpt-4o` also matches `gpt-4o-mini`, so list the more specific model too when the two differ. The longest matching key wins. Needed because at least one provider's minimum is model-dependent, so a single per-provider number is wrong for part of its catalog. |
 
@@ -748,10 +749,30 @@ Request throttling at the gate (token bucket). Lives at the top level, not under
 | `compress_user_messages` | `false` | ⚠ Opt-in: also apply compression to `role="user"` messages (default only compresses `system`/`assistant`) |
 | `compress_system_prompt` | `false` | ⚠ Opt-in: compress the system prompt (keep off — losing system policy/facts degrades answers) |
 | `layered_composition_enabled` | `false` | Compose a system prompt from `layers` (`base`, `role`, `task`, `dynamic`), for system messages that ask for it. A message asks by carrying a `layer_context` object, whose keys fill the layers' `{placeholders}`, and its content is **replaced** by the composed prompt. No other message is changed, and G01 removes the `layer_context` field before the provider call. |
+| `result_cache.enabled` | `true` | Remember what the sidecar made of each message, in Redis under the tenant's key prefix, so a chat that resends its history sends the sidecar only what is new. While the sidecar answers, the text sent to the model is the same with it on or off. See "Reusing compression results" below. Tenant portal switch |
+| `result_cache.ttl_seconds` | `3600` | How long an unused entry is kept; renewed each time it is used. `0` turns the cache off. Operator only |
+| `max_compressed_messages` | `0` | Compress only the oldest N eligible messages of a conversation (`0` = all). Tenant portal setting. It bounds the time a long history takes the first time it is seen and **lowers** the tokens saved on it. N counts from the start of the history as the caller sends it, including turns history compaction drops, so while the settings that decide which messages are eligible (the limit, `min_chars_to_compress`, the compressed roles, `x_compress_user`) stay the same, the limit never changes history already sent; with compaction on, later messages in the kept window may go uncompressed |
+| `sidecar_concurrency` | `1` | Messages of one request that are with the sidecar at once (`1` = one at a time). The text sent is the same at any value while every call answers within the 10 s timeout; one that does not is sent as written. Raise it only for a sidecar with spare cores, after measuring: on a sidecar limited to 2 CPUs, `2` was slower than `1` and, with four long chats together, timed out 109 of 120 calls against 18. The sidecar works on `LLMLINGUA_CONCURRENCY` (2) texts at once and refuses (HTTP 503) a call that has not started within `LLMLINGUA_MAX_WAIT_SECONDS` (6), without computing it; the message is then handled like any failed call. Keep it well under 10, the time the proxy waits. Both are environment variables of the sidecar service (the shipped compose file and GCP deploy use the defaults). Operator only |
+| `max_qualifier_words` | `2` | A message holding more than this many **different** negation or scope words is sent as written, without a sidecar call, because its compression is nearly always refused (`0` = call for every message). It gives up a little of the saving: on five long chats, 1.4% of it for 25% fewer calls. Operator only |
 
 Also in the template: `min_chars_to_compress` (100), `reduction_threshold` (0.95), `selective_context_enabled` (false) / `selective_context_max_tokens` (4000), `force_reserve_digit` (true, protects IDs/dates), and `deterministic_fallback` (false — a zero-LLM regex prose compressor that engages only when LLMLingua reduced nothing, e.g. sidecar down; protects code/paths/identifiers byte-for-byte).
 
-**What compression never changes.** A message containing a fenced code block (a line opening with ```` ``` ```` or `~~~`) is not sent to LLMLingua or Selective Context; the deterministic fallback, which keeps code byte-for-byte, may still shorten the prose around it. Any compression is refused, and the original message sent, if it drops a negation or a scope word (`not`, `never`, `only`, `up to`, `except`, …) or if it changes or moves inline code, a URL, a file path, an identifier (`snake_case`, `camelCase`, `name(args)`, `a.b.c`) or a version number. Each refusal is logged as a warning naming the reason.
+**What compression never changes.** A message containing a fenced code block (a line opening with ```` ``` ```` or `~~~`) is not sent to LLMLingua or Selective Context; the deterministic fallback, which keeps code byte-for-byte, may still shorten the prose around it. Any compression is refused, and the original message sent, if it drops a negation or a scope word (`not`, `never`, `only`, `up to`, `except`, …, and contracted negations such as `don't` or `can't` with any apostrophe) or if it changes or moves inline code, a URL, a file path, an identifier (`snake_case`, `camelCase`, `name(args)`, `a.b.c`) or a version number. Each refusal is logged as a warning naming the reason; one the result cache remembers is not logged again.
+
+#### Reusing compression results
+
+G01 makes one sidecar call for each message it compresses, `sidecar_concurrency` (one) at a time. A chat resends its history on every turn, so without reuse each turn compresses the whole history again. With `result_cache` on, a message already compressed with the same settings is not sent to the sidecar again.
+
+- **What is held:** the compressed text, only when it was usable (shorter and faithful). When the sidecar's answer was refused as unfaithful, or was no shorter, the entry is a marker with no text. A failed call is never stored.
+- **What is not held:** nothing for a request in which PII was found and left in the text (G29 `flag`), or for system messages (by default no PII scan covers them). A request sent with `x_no_cache` neither reads nor writes. If `G29_pii_redaction.scan_roles` is narrowed so that a compressed role is not scanned, PII in that role is not detected and its compressed text can be held.
+- **Isolation and erase:** keys sit under the tenant's prefix, so tenant erase and offboarding remove them. There is no per-end-user erase; the expiry is the bound.
+- **When the sidecar times out:** a remembered result is still used, where without the cache the sidecar step would be skipped (leaving the message uncompressed, or shortened only by `deterministic_fallback` if that is on).
+- **If Redis is unavailable:** the sidecar is called as before. A request never fails because of this cache.
+- **Redis size:** entries grow with the number of active conversations. Size Redis for them, since a full instance may evict any key that has an expiry.
+- **After changing the sidecar model:** older entries are used until they expire.
+- **Metric:** `token_opt_g01_result_cache_total{tenant_id,result}` with `result` = `hit`, `miss`, `sidecar_failed` or `error`.
+
+The first time a long history is seen there is nothing to reuse; `max_compressed_messages` is the bound for that case.
 
 #### Prefix-cache floor (operator-only, default off)
 
@@ -1120,6 +1141,7 @@ Prose→schema compaction (Instructor library) with heuristic fallback. **Off by
 | `skills_similarity_threshold` | `0.7` | ⚠ Min score to inject a skill. Unset = `SKILLS_SIMILARITY_THRESHOLD` (default `0.70`) |
 | `skills_qdrant_enabled` | `true` | How skills are looked up in the tenant's skills collection: `true` = a vector search; `false` = G7's hybrid search and reranker |
 | `summary_model` | `gpt-4o-mini` | Cheap model for history summarisation |
+| `summary_retry_max_tokens` | `2048` | If the summary stops at its length cap (empty because a reasoning model spent the budget thinking, or cut off part way through its notes), retry once with this budget (`0` = no retry). If it is still empty or cut off, the history is kept as sent and nothing is saved. Operator-only |
 | `mem0_enabled` | `false` | Mem0 long-term memory, through the Mem0 platform API. Needs `MEM0_API_URL` (`https://api.mem0.ai` for Mem0's hosted service) and `MEM0_API_KEY`; the first request logs a warning if either is missing or the mem0ai library did not import. See **Mem0 long-term memory** below |
 
 **History compaction.** On a long conversation G10 can replace the oldest part of the history
@@ -1326,7 +1348,7 @@ Agent-architecture enforcement — bounds system-prompt size and tool count.
 | `max_system_prompt_tokens` | `4096` | Budget above which an oversized system prompt is reported (and, in `compact` mode, enforced). Code fallback when the key is absent is also 4096 |
 | `system_prompt_overflow` | `warn` | `warn` — leave the prompt byte-identical and record a warning. `compact` — enforce the cap by dropping the **middle**, keeping the opening role and the closing policy, with an explicit elision marker. Before 2026-09-06 this was an unconditional blind **tail** cut, which deleted the end of the prompt — where closure rules, escalation rules and "never include credentials" instructions live. `compact` is still lossy in the middle, which is why `warn` is the default |
 | `max_tools_per_agent` | `20` | ⚠ Prune tools above this count |
-| `tool_selection_strategy` | `relevance` | When over the cap: `relevance` (keep most-relevant) vs `order` (first N). Relevance matches the request's words against each tool's name, description and parameters; names are split at `_` and at camelCase boundaries, so `startEngine` matches "start the engine" |
+| `tool_selection_strategy` | `relevance` | When over the cap: `relevance` (keep most-relevant) vs `order` (first N). Relevance matches the request's words against each tool's name, description and parameters; names are split at `_` and at camelCase boundaries, so `startEngine` matches "start the engine". Scored against the conversation, not the system prompt; a tool is cut only when at least `max_tools_per_agent` tools score higher, so a request that matches no tool's words keeps them all |
 
 ### G17_loop
 | Parameter | Default | Description |
@@ -1554,6 +1576,7 @@ Related: **`context_editing`** (above) delegates the same job to Anthropic's nat
 | `summary_ttl_seconds` | `3600` | Summary cache TTL, keyed per conversation prefix |
 | `summary_max_turns` | `80` | ⚠ How much of the old span the summariser actually reads. Too low and the *middle* of a long thread never reaches it |
 | `summary_max_tokens` | `400` | Length cap on the summary written back |
+| `summary_retry_max_tokens` | `2048` | One retry with this budget when the summary stops at its cap, empty or cut off part way (`0` = no retry); still empty or cut off → the span is kept, not replaced |
 | `summary_max_input_tokens` | `24000` | ⚠ Hard **size** cap on what is sent to the summariser. A message count alone cannot stop an oversized span from exceeding the summariser model's own window (a failed summariser means no compaction at all) |
 | `summary_prefix_lookback` | `12` | How far back to look for a cached summary of an earlier prefix of the same conversation. On a hit only the newer turns are summarised, so a live conversation reuses its summary instead of regenerating it every turn |
 | `metrics_enabled` | `true` | Emit `token_opt_context_budget_compactions_total{tenant_id,rung}` |

@@ -11,6 +11,6 @@ tiktoken>=0.13.0
 # Security floors on transitive packages (not imported): stop the resolver satisfying an
 # upstream cap with a vulnerable release (unstructured 0.27.10 capped filelock <4,
 # fastembed 0.8 capped pillow <13).
-filelock>=4.2.1
+filelock>=4.3.0
 pillow>=13.0.0
 pyasn1>=0.6.5

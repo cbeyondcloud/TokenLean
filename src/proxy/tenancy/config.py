@@ -13,6 +13,9 @@ from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
+# Repeated, not said once: a deployment that relies on overrides must not lose them quietly.
+_NO_TABLE_WARN_EVERY_S = 3600
+
 
 def deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
     """Recursively merge ``override`` into ``base`` IN PLACE and return ``base``.
@@ -45,6 +48,7 @@ class TenantConfigLoader:
         self._db_pool = db_pool
         self._cache_ttl = cache_ttl
         self._cache: Dict[str, tuple] = {}  # tenant_id → (overrides, expires_at)
+        self._no_table_warn_at = 0.0
 
     def set_db_pool(self, db_pool) -> None:
         """Inject the asyncpg pool after construction (main.py builds it at startup).
@@ -112,6 +116,18 @@ class TenantConfigLoader:
             self._cache[tenant_id] = (overrides, now + self._cache_ttl)
             return overrides
         except Exception as exc:
+            # asyncpg's error, checked by name: no asyncpg import here. Without the table
+            # (a default public install) nobody has overrides. Cached like an empty row, so
+            # a table created later is picked up after the TTL.
+            if type(exc).__name__ == "UndefinedTableError":
+                self._cache[tenant_id] = (None, now + self._cache_ttl)
+                if now >= self._no_table_warn_at:
+                    self._no_table_warn_at = now + _NO_TABLE_WARN_EVERY_S
+                    logger.warning(
+                        "TenantConfigLoader: no tenant_configs table, so no per-tenant "
+                        "overrides apply (limits and policies stored per tenant included; "
+                        "repeated hourly): %s", exc)
+                return None
             logger.warning(
                 "TenantConfigLoader: failed to load overrides for tenant %s: %s",
                 tenant_id,

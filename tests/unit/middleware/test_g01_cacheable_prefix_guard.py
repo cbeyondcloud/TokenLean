@@ -381,6 +381,57 @@ class TestArmC:
             [m for m in ctx.messages if m["role"] == "system"], ctx.model)
         return int(span * fraction), span
 
+    async def test_the_milder_pass_is_the_same_from_the_result_cache(
+            self, make_ctx, minimal_config, monkeypatch):
+        """Both passes go through the cache: a second request asks the sidecar for nothing
+        and sends exactly what the first one, and an uncached one, sent."""
+        import middleware.g01_compression as g01
+        from middleware import compression_cache
+
+        class _Redis(dict):
+            async def get(self, key):
+                return dict.get(self, key)
+
+            async def set(self, key, value, ex=None):
+                self[key] = value
+
+            async def expire(self, key, ttl):
+                return True
+
+        store = _Redis()
+        monkeypatch.setattr(compression_cache, "_redis", lambda: store)
+        self._stub_sidecar(monkeypatch)
+        stub, calls = g01._call_llmlingua, []
+
+        async def _counted(url, text, ratio, force_reserve_digit=True):
+            calls.append(ratio)
+            return await stub(url, text, ratio, force_reserve_digit)
+
+        monkeypatch.setattr(g01, "_call_llmlingua", _counted)
+        seen = []
+        for cache_on in (True, True, False):
+            ctx = self._ctx_two_part(make_ctx, minimal_config)
+            ctx.config["groups"]["G1_compression"].update(
+                result_cache={"enabled": cache_on}, compress_system_prompt=True)
+            # A system message is never stored, so make the cached span the assistant's.
+            ctx.messages[0]["role"] = "assistant"
+            floor, _ = self._span_floor_for(ctx, "assistant")
+            ctx.provider_adapter = _Adapter(floor, span_roles={"assistant"})
+            await _reserve(ctx, monkeypatch)
+            del calls[:]
+            out = await G01Compression().process_request(ctx)
+            seen.append((out.cache_floor_action, out.messages, len(calls)))
+        assert [s[0] for s in seen] == ["floored"] * 3
+        assert seen[0][1] == seen[1][1] == seen[2][1]
+        assert len({s[2] for s in (seen[0], seen[2])}) == 1 and seen[0][2] >= 3
+        assert seen[1][2] == 0, "both the first and the milder pass were remembered"
+
+    def _span_floor_for(self, ctx, role, fraction=0.5):
+        from savings.calculator import count_messages_tokens
+        span = count_messages_tokens(
+            [m for m in ctx.messages if m["role"] == role], ctx.model)
+        return int(span * fraction), span
+
     async def test_the_span_lands_on_the_floor_and_the_suffix_stays_compressed(
             self, make_ctx, minimal_config, monkeypatch):
         ctx = self._ctx_two_part(make_ctx, minimal_config)

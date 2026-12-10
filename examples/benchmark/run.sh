@@ -18,6 +18,9 @@
 #                                                #   enables the six groups this benchmark
 #                                                #   measures, so the result never depends on
 #                                                #   whatever groups happen to be toggled on.
+#   ./examples/benchmark/run.sh --showcase --quick  # each step on traffic built for it, any
+#                                                #   provider key in .env; ends with report.html
+#   ./examples/benchmark/run.sh --showcase       # the same on every measure request
 #
 # Exit status is the runner's: 0 = complete (gate passed if asked), 1 = nothing measured,
 # 2 = quality gate failed, 3 = INCOMPLETE (a request failed - not a result).
@@ -36,14 +39,29 @@ die()  { printf '\033[31m[benchmark] ERROR:\033[0m %s\n' "$1" >&2; exit 1; }
 #   --ab  run the true A/B harness (run_ab.py: proxy vs direct-to-provider on
 #         provider-billed tokens) instead of the single-arm counterfactual.
 #   --restore  put back a config left pinned by a run that was killed, then exit.
+#   --steps    savings per proxy step and blended (run_ab.py --workload steps): pins one
+#              tenant per arm. --quick = two sessions per scenario; --calibrate = the
+#              calibration stage. Add --dry-run-cost to print the bill and send nothing.
 REBUILD=0; KEEP_CACHE=0; PIN_CONFIG=1; RUN_AB=0; RESTORE_ONLY=0; ARGS=()
+PIN_PROFILE=""; STEP_ARGS=()
+# --showcase: each step on traffic built for it (run_ab.py --workload showcase); with --quick a
+# few requests per step. Any provider key in .env works; --model picks the model.
+SHOWCASE=0; QUICK=0; USER_MODEL=""; SHOW_MODEL=""
+for a in "$@"; do [ "$a" = "--showcase" ] && SHOWCASE=1; done
+prev=""
 for a in "$@"; do
+  if [ "$prev" = "--model" ]; then USER_MODEL="$a"; prev=""; continue; fi
+  if [ "$a" = "--model" ] && [ "$SHOWCASE" = 1 ]; then prev="--model"; continue; fi
   case "$a" in
+    --showcase)       RUN_AB=1; PIN_PROFILE=showcase ;;
     --rebuild)        REBUILD=1 ;;
     --keep-cache)     KEEP_CACHE=1 ;;
     --no-pin-config)  PIN_CONFIG=0 ;;
     --ab)             RUN_AB=1 ;;
     --restore)        RESTORE_ONLY=1 ;;
+    --steps)          RUN_AB=1; PIN_PROFILE=steps ;;
+    --quick)          if [ "$SHOWCASE" = 1 ]; then QUICK=1; else RUN_AB=1; PIN_PROFILE=steps; STEP_ARGS+=(--stage quick); fi ;;
+    --calibrate)      RUN_AB=1; PIN_PROFILE=steps; STEP_ARGS+=(--stage calibrate) ;;
     *)                ARGS+=("$a") ;;
   esac
 done
@@ -104,15 +122,22 @@ for ((i=0; i<${#ARGS[@]}; i++)); do
 done
 export AB_PROVIDERS
 
+DRY_RUN=0
+if [ -n "$PIN_PROFILE" ]; then
+  for a in ${ARGS[@]+"${ARGS[@]}"}; do [ "$a" = "--dry-run-cost" ] && DRY_RUN=1; done
+fi
+
 # 1. Docker present + running ---------------------------------------------------
-command -v docker >/dev/null 2>&1 || die "Docker not found. Install Docker and retry."
-docker info >/dev/null 2>&1       || die "Docker daemon not running. Start it and retry."
+if [ "$DRY_RUN" = 0 ]; then
+  command -v docker >/dev/null 2>&1 || die "Docker not found. Install Docker and retry."
+  docker info >/dev/null 2>&1       || die "Docker daemon not running. Start it and retry."
+fi
 
 # The compose files the running proxy was started from. `up`/`build` with the base file
 # alone would replace a commercial-stack proxy (docker-compose.commercial.yml) with the
 # OSS image. `restart` and `exec` need no files: they act on the running containers.
 COMPOSE_FILES=(-f docker-compose.yml)
-case "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' token-opt-proxy 2>/dev/null)" in
+case "$([ "$DRY_RUN" = 1 ] || docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' token-opt-proxy 2>/dev/null)" in
   *docker-compose.commercial.yml*)
     if [ -f docker-compose.commercial.yml ]; then
       COMPOSE_FILES+=(-f docker-compose.commercial.yml)
@@ -127,15 +152,67 @@ if [ ! -f config/config.yaml ]; then
   info "created config/config.yaml from template"
 fi
 
-# 3. .env + the provider key the proxy uses (LLM_KEY_OPENAI) -------------------
-[ -f .env ] || die ".env not found at repo root. Copy .env.template -> .env and set LLM_KEY_OPENAI."
+# 3. .env + the provider key the proxy uses (LLM_KEY_<PROVIDER>) ---------------
+if [ ! -f .env ]; then
+  if [ -f .env.template ]; then
+    cp .env.template .env
+    die "created .env from .env.template. Put your provider key in it (for example LLM_KEY_OPENAI=sk-..., LLM_KEY_ANTHROPIC=..., LLM_KEY_OPENROUTER=...) and run again."
+  fi
+  die ".env not found at repo root. Create it with your provider key, e.g. LLM_KEY_OPENAI=sk-..."
+fi
 openai="$(grep -E '^[[:space:]]*LLM_KEY_OPENAI=' .env | head -1 | cut -d= -f2- | tr -d '[:space:]')"
-[ -n "$openai" ] || die "LLM_KEY_OPENAI is empty in .env - the proxy needs it for real OpenAI calls. Set LLM_KEY_OPENAI=sk-... (you can reuse your OPENAI_API_KEY value)."
+if [ "$SHOWCASE" = 1 ]; then
+  grep -qE '^[[:space:]]*(export[[:space:]]+)?LLM_KEY_[A-Z0-9_]+=[[:space:]]*[^[:space:]]' .env \
+    || die "no provider key in .env. Set one, for example LLM_KEY_OPENAI=sk-... or LLM_KEY_ANTHROPIC=... or LLM_KEY_OPENROUTER=..."
+  python -c "import httpx, litellm, yaml" 2>/dev/null \
+    || die "missing Python packages. Run: pip install -r examples/benchmark/requirements.txt"
+else
+  [ -n "$openai" ] || die "LLM_KEY_OPENAI is empty in .env - the proxy needs it for real OpenAI calls. Set LLM_KEY_OPENAI=sk-... (you can reuse your OPENAI_API_KEY value)."
+fi
+
+# The showcase's model under test: --model, else the first provider key in .env.
+if [ "$SHOWCASE" = 1 ]; then
+  while IFS='=' read -r _name _value; do
+    _name="$(printf '%s' "$_name" | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/[[:space:]]*$//')"
+    case "$_name" in LLM_KEY_*) export "$_name=$(printf '%s' "$_value" | tr -d '\r' | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/')" ;; esac
+  done < .env
+  SHOW_MODEL="$(python examples/benchmark/showcase.py which-model ${USER_MODEL:+--model "$USER_MODEL"})" \
+    || die "could not choose a model: $SHOW_MODEL"
+  info "model under test: $SHOW_MODEL"
+  STAGE=measure; [ "$QUICK" = 1 ] && STAGE=quick
+  STEP_ARGS=(--workload showcase --showcase-stage "$STAGE" --model "$SHOW_MODEL" --max-spend 3)
+elif [ -n "$PIN_PROFILE" ]; then
+  STEP_ARGS=(--workload steps ${STEP_ARGS[@]+"${STEP_ARGS[@]}"})
+fi
+
+# A cost preview sends nothing, so it needs no Docker, no stack and no proxy key.
+if [ "$DRY_RUN" = 1 ]; then
+  rc=0
+  python examples/benchmark/run_ab.py ${STEP_ARGS[@]+"${STEP_ARGS[@]}"} ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+  exit "$rc"
+fi
+
+# The local stack's own logins: a fresh clone's .env has none and compose will not start.
+python examples/benchmark/fill_logins.py .env || die "could not write the local stack passwords into .env"
 
 # 4. Proxy API key: env $PROXY_API_KEY -> .env PROXY_API_KEY= -> .env
 #    ROI_PROXY_API_KEY_* -> generate (first run). Set PROXY_API_KEY=tok-... in .env
 #    to run with a fixed key and pass nothing at the command line.
 key="${PROXY_API_KEY:-}"
+# The showcase and per-step runs select a tenant per arm, which needs an ADMIN key: the
+# benchmark's own, created (and added to config/local-keys.json, keeping the keys already
+# there) when there is none, so an existing key file no longer blocks a first run.
+if [ "$SHOWCASE" = 1 ]; then
+  key="$(grep -E '^[[:space:]]*(export[[:space:]]+)?BENCHMARK_ADMIN_KEY=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]"'"'"'' || true)"
+  if [ -z "$key" ]; then
+    key="tok-$(python -c 'import secrets; print(secrets.token_hex(24))')"
+    python examples/benchmark/showcase.py add-admin-key "$key" config/local-keys.json \
+      || die "could not add the benchmark admin key to config/local-keys.json"
+    printf '\n# Added by examples/benchmark/run.sh: the benchmark admin key (local stack only)\nBENCHMARK_ADMIN_KEY=%s\n' "$key" >> .env
+    info "created a benchmark admin key (saved as BENCHMARK_ADMIN_KEY in .env)"
+    REBUILD=1   # the proxy reads its key file on start
+  fi
+fi
 [ -n "$key" ] || key="$(grep -E '^[[:space:]]*(export[[:space:]]+)?PROXY_API_KEY=' .env 2>/dev/null | head -1 | cut -d= -f2- | tr -d '[:space:]' | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/' || true)"
 [ -n "$key" ] || key="$(grep -hoE 'ROI_PROXY_API_KEY_[A-Z_]+=tok-[A-Za-z0-9]+' .env 2>/dev/null | grep -oE 'tok-[A-Za-z0-9]+' | head -1 || true)"
 if [ -z "$key" ] && [ ! -f config/local-keys.json ]; then
@@ -199,7 +276,10 @@ if [ "$PIN_CONFIG" = 1 ]; then
   fi
   info "pinning benchmark config (enabling G01/G05/G06/G08/G19/G22; disabling G28 CCR)..."
   PINNED=1   # before the write: a half-written pin must still be restored on exit
+  MODEL_ARGS=()
+  if [ "$SHOWCASE" = 1 ]; then MODEL_ARGS=(--model "$SHOW_MODEL"); fi
   python examples/benchmark/pin_config.py --operator-config "$ORIG_BACKUP" --providers "$AB_PROVIDERS" \
+    ${PIN_PROFILE:+--profile "$PIN_PROFILE"} ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} \
     || die "failed to generate pinned benchmark config."
 fi
 
@@ -228,6 +308,15 @@ if [ "$PINNED" = 1 ] && [ -n "$before" ] && [ "$before" = "$after" ]; then
   wait_healthy 40 || die "proxy did not become healthy after pinning config. Check: docker compose logs proxy"
 fi
 if [ "$PINNED" = 1 ]; then info "proxy healthy (pinned benchmark config active)"; else info "proxy healthy"; fi
+# The compression sidecar loads its model before it serves, so /health answers only when it
+# is ready; a new volume downloads the model first. Without this wait the first steps run
+# with compression refused (#246).
+info "waiting for the compression sidecar (loads its model on first start)..."
+sidecar_ok=0
+for _ in $(seq 1 100); do
+  if curl -fsS http://localhost:8080/health >/dev/null 2>&1; then sidecar_ok=1; break; fi; sleep 3
+done
+[ "$sidecar_ok" = 1 ] || die "compression sidecar not ready in ~5min. Check: docker compose logs llmlingua"
 
 # 6. Clear the RUN's tenant prior-run keys (only its own data) -----------------
 # The flush must target the tenant the run ACTUALLY executes under, not the label
@@ -310,6 +399,14 @@ fi
 # config and then exits with it - a failed or incomplete run must never read as success.
 rc=0
 "${RUNNER[@]}" --api-key "$key" --tenant "$BENCH_TENANT" \
-  --sidecar-url "http://localhost:8080/compress" ${ARGS[@]+"${ARGS[@]}"} || rc=$?
+  --sidecar-url "http://localhost:8080/compress" ${STEP_ARGS[@]+"${STEP_ARGS[@]}"} \
+  ${ARGS[@]+"${ARGS[@]}"} || rc=$?
 [ "$rc" = 0 ] || info "run finished with exit status $rc (see the runner's output above)"
+if [ "$SHOWCASE" = 1 ]; then
+  report="$(ls -t examples/benchmark/temp/showcase_run/*/report.html 2>/dev/null | head -1 || true)"
+  if [ -n "$report" ]; then
+    info "report: $report"
+    (command -v xdg-open >/dev/null && xdg-open "$report" >/dev/null 2>&1) || (command -v open >/dev/null && open "$report") || true
+  fi
+fi
 exit "$rc"

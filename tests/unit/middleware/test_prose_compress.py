@@ -8,11 +8,13 @@ import sys, os
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "src", "proxy")))
 
 import re
+from pathlib import Path
 import time
 
 import pytest
 
 from middleware.prose_compress import (
+    APOSTROPHE_VARIANTS,
     compress,
     compress_text,
     compress_descriptions_in_place,
@@ -246,6 +248,16 @@ class TestMeaningBearingWordsKept:
     ])
     def test_a_degree_word_after_a_negation_is_kept(self, text, kept):
         assert kept in compress_text(text)
+
+    @pytest.mark.parametrize("mark", list("'") + list(APOSTROPHE_VARIANTS))
+    def test_a_degree_word_after_a_negation_is_kept_with_any_apostrophe(self, mark):
+        text = f"This isn{mark}t really required."
+        assert f"isn{mark}t really" in compress_text(text)
+
+    def test_the_sidecar_and_the_proxy_spell_the_same_apostrophes(self):
+        sidecar = (Path(__file__).resolve().parents[3] / "src" / "llmlingua-sidecar" / "app.py").read_text(encoding="utf-8")
+        spelled = re.search(r'^_APOS = "(.+?)"', sidecar, re.M).group(1)
+        assert set(spelled) == set("'" + APOSTROPHE_VARIANTS)
 
     @pytest.mark.parametrize("text", [
         "Optional. limit caps the rows.",

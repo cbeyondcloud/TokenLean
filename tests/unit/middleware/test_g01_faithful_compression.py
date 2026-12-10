@@ -119,9 +119,12 @@ class TestItGuardsEveryCompressorNotJustLLMLingua:
 
         from middleware.g01_compression import G01Compression
         src = inspect.getsource(G01Compression.process_request)
-        assert "_is_faithful_compression(content, compressed)" in src
-        assert src.index("_call_llmlingua") < src.index("_is_faithful_compression")
-        assert src.index("_prose_compress_text") < src.index("_is_faithful_compression")
+        # The acceptance call, not the first mention: the result cache is also handed the
+        # check, to decide whether an entry may hold text.
+        acceptance = "_is_faithful_compression(content, compressed)"
+        assert acceptance in src
+        assert src.index("_call_llmlingua") < src.index(acceptance)
+        assert src.index("_prose_compress_text") < src.index(acceptance)
 
     def test_refusing_sends_the_original_not_a_partial(self):
         import inspect
@@ -133,3 +136,42 @@ class TestItGuardsEveryCompressorNotJustLLMLingua:
             "on refusal G01 must fall back to the ORIGINAL message — a request that costs "
             "more is recoverable, a wrong answer is not"
         )
+
+
+# ─── Contracted negations (backlog #249) ──────────────────────────────────────
+# The word list holds "cant"/"dont" while the tokeniser kept the apostrophe, and a curly one
+# split the word in two, so dropping any contracted negation passed the check.
+
+_CONTRACTIONS = [
+    "can't", "don't", "doesn't", "didn't", "won't", "shouldn't", "wouldn't", "couldn't",
+    "isn't", "aren't", "wasn't", "weren't", "haven't", "hasn't", "hadn't", "mustn't",
+    "needn't", "mightn't", "shan't", "ain't", "oughtn't", "daren't", "shouldn't've",
+    "mustn't've",
+]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’", "‘", "ʼ", "´", "`",
+                                        "′", "＇"])
+@pytest.mark.parametrize("word", _CONTRACTIONS)
+def test_dropping_a_contracted_negation_is_refused(word, apostrophe):
+    written = word.replace("'", apostrophe)
+    before = f"Operators {written.capitalize()} restart the primary node during the backup window."
+    assert not _is_faithful_compression(before, "Operators restart primary node backup window.")
+
+
+@pytest.mark.parametrize("after", [
+    "Operators don't restart node.", "Operators don’t restart node.",
+    "Operators dont restart node.", "Operators Don't restart node.",
+])
+def test_a_kept_contraction_is_accepted_however_its_apostrophe_is_written(after):
+    assert _is_faithful_compression("Operators don’t restart the node.", after)
+
+
+def test_a_quoted_scope_word_is_protected_too():
+    assert not _is_faithful_compression("Reply 'only' with the id.", "Reply with id.")
+
+
+def test_a_contraction_counts_towards_the_qualifier_words():
+    from middleware.g01_compression import _qualifier_words
+
+    assert _qualifier_words("We can't, we don’t and it isn't done.") == 3

@@ -364,6 +364,115 @@ def render(traj: dict | None, full: dict | None, commit: str, date: str,
     return "\n".join(L)
 
 
+# --------------------------------------------------------------------------- #
+# Savings per step (`run_ab.py --workload steps`)
+# --------------------------------------------------------------------------- #
+STEP_LIMITS = (
+    "Each step's figure comes from a tenant with only that step on. Steps overlap and act on "
+    "each other's output, so the per-step figures do not add up to the blend.",
+    "A step is offered every scenario and probed on the final checkpoint of five sessions; a "
+    "step that acts on none of them is listed under 'does not act here'. A step that acts "
+    "only rarely can be listed that way, which understates it.",
+    "Quality: 'held' means the proxy alone failed no more often than a second direct answer "
+    "did on the same requests; 'not held' (p < 0.05) withholds the figure and counts that "
+    "scenario as no saving in the blend; 'inconclusive' is shown with its pair counts.",
+    "Arms that write history summaries depend on a model's output and are run once: their "
+    "figures vary run to run.",
+)
+
+
+def step_unpublishable(rep: dict) -> list:
+    why = []
+    if rep.get("control_mismatches"):
+        why.append(f"the control arm billed different prompt tokens from the direct arm on "
+                   f"{len(rep['control_mismatches'])} request(s)")
+    why.extend(rep.get("incomplete") or [])
+    meta = rep.get("meta") or {}
+    if meta.get("grader") not in (None, GRADER_VERSION):
+        why.append("graded by an older quality check")
+    for name, reason in (rep.get("skipped") or {}).items():
+        why.append(f"{name}: {reason}")
+    if meta.get("errored"):
+        why.append(f"{len(meta['errored'])} call(s) raised")
+    return why
+
+
+def _fig(s: dict) -> str:
+    if s["withheld"]:
+        return "withheld (quality not held)"
+    acted = "" if s.get("acted_on") is None else f"; acted on {s['acted_on']} of {s['requests']}"
+    q = s["quality"]
+    return (f"{_f(s['held_saving_pct'])} on {s['profile']} (raw {_f(s['raw_saving_pct'])}; "
+            f"{s['requests']} requests{acted}; quality {q['verdict']}, {q['pairs']} pairs)")
+
+
+def render_steps(rep: dict) -> str:
+    meta = rep.get("meta") or {}
+    model = (meta.get("model") or {}).get("proxy", "unknown")
+    L = ["# Savings per step and blended", ""]
+    problems = step_unpublishable(rep)
+    if problems:
+        L += ["**NOT PUBLISHABLE AS IT STANDS.** " + "; ".join(problems) + ".", ""]
+    L += [f"Stage `{rep.get('stage')}`, generated {meta.get('generated_at', '?')}. Model "
+          f"`{model}`; quality judge `{meta.get('judge_model', '?')}`. Prices as of "
+          f"{meta.get('prices_as_of', '?')}. Config `{str(meta.get('config_hash'))[:12]}`, "
+          f"dataset `{str(meta.get('dataset_hash'))[:12]}`, run manifest "
+          f"`{str(meta.get('manifest_hash'))[:12]}`. Spent ${meta.get('spend_usd', 0):.2f}.", "",
+          "Every figure is the provider's billed prompt tokens, direct against through the "
+          "proxy, on identical requests, with every provider call the proxy made counted. A "
+          "request whose quality check failed or could not run counts no saving.", ""]
+    L += ["## Blended", "", "| Column | Saving | Scenarios | Pooled quality |", "|---|---|---|---|"]
+    for a in rep.get("arms") or []:
+        b = a.get("blend")
+        if not b:
+            continue
+        col = "Out of the box" if a["kind"] == "defaults" else "Recommended settings"
+        fig = "withheld (pooled quality not held)" if b["withheld"] else f"**{_f(b['saving_pct'])}**"
+        q = b["pooled_quality"]
+        shares = ", ".join(f"{p} {v}%" for p, v in b["shares"].items())
+        L.append(f"| {col} | {fig} | {b['scenarios']} ({shares}) | {q['verdict']}: proxy alone "
+                 f"failed {q['proxy_only_failed']}, second direct answer alone "
+                 f"{q['direct_only_failed']}, {q['pairs']} pairs |")
+    if meta.get("recommended_note") and not any(a["kind"] == "recommended" for a in rep.get("arms") or []):
+        L += ["", f"Recommended settings: {meta['recommended_note']}"]
+    L += ["", "## Per step", "",
+          "| Step | Out of the box | Recommended settings | Does not act here | Note |",
+          "|---|---|---|---|---|"]
+    for r in rep.get("steps") or []:
+        oob = "<br>".join(_fig(s) for s in r["out_of_the_box"]) or "—"
+        rec = "<br>".join(_fig(s) for s in r["recommended"]) or (
+            "same as out of the box" if r["out_of_the_box"] else "—")
+        if r["invalid"]:
+            oob = f"invalid: {r['invalid']}"
+        note = r["reason"] or ""
+        if r["disposition"] not in ("arm", "cache_arm"):
+            oob = rec = "no figure"
+            note = f"{r['disposition'].replace('_', ' ')}: {r['reason']}"
+        L.append(f"| {r['step']} {r['name']} | {oob} | {rec} | "
+                 f"{', '.join(r['not_acting']) or '—'} | {note} |")
+    cal = rep.get("calibration") or []
+    if cal:
+        L += ["", "## Calibration", "", "| Candidate | Workload | Proxy failures | Direct "
+              "against itself | Paired (proxy only / direct only, p) | Result |", "|---|---|---|---|---|---|"]
+        for v in cal:
+            for name, w in v["workloads"].items():
+                L.append(f"| {v['config_arm']} | {name} | {w['proxy_failures']} | "
+                         f"{w['direct_failures_against_itself']} | {w['only_proxy_failed']} / "
+                         f"{w['only_direct_failed']}, p={w['sign_test_p']} | "
+                         f"{'PASS' if w['passed'] else 'FAIL'}"
+                         + (f" ({'; '.join(w['gaps'])})" if w["gaps"] else "") + " |")
+        if rep.get("recommendation") is not None:
+            L += ["", f"Settings to freeze: `{json.dumps(rep['recommendation'])}`."]
+    limits = meta.get("limits") or []
+    L += ["", "## Limits", ""] + [f"- {x}" for x in STEP_LIMITS]
+    if limits:
+        L.append("- Sampled arms: " + "; ".join(
+            f"{x['arm']} on {x['scenario']}: {x['sessions']} of {x['of']} sessions" for x in limits))
+    for name, why in (rep.get("not_run") or {}).items():
+        L.append(f"- {name} was not run: {why}")
+    return "\n".join(L) + "\n"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--trajectories", default="")

@@ -13,6 +13,9 @@
 #   .\examples\benchmark\run.ps1 --limit 5        # pass-through args go to run_benchmark.py
 #   .\examples\benchmark\run.ps1 --no-pin-config  # measure the LIVE config as-is (see run.sh)
 #   .\examples\benchmark\run.ps1 --restore        # put back a config left pinned by a killed run
+#   .\examples\benchmark\run.ps1 --showcase --quick  # each step on traffic built for it, any
+#                                                 #   provider key in .env; ends with report.html
+#   .\examples\benchmark\run.ps1 --showcase        # the same on every measure request
 #
 # Same behaviour as run.sh, including the config pin (examples/benchmark/pin_config.py). Until
 # 2026-09-18 this launcher had no pin, so the README's Windows quick-start measured whatever
@@ -35,12 +38,24 @@ function Die($m)  { Write-Host "[benchmark] ERROR: $m" -ForegroundColor Red; exi
 #         provider-billed tokens) instead of the single-arm counterfactual.
 $rebuild = $false; $keepCache = $false; $runAb = $false; $pinConfig = $true; $restoreOnly = $false
 $passArgs = @()
+# --steps: savings per proxy step and blended (run_ab.py --workload steps), one tenant per arm.
+# --quick = two sessions per scenario; --calibrate = the calibration stage.
+$pinProfile = ""; $stepArgs = @()
+# --showcase: each step on traffic built for it (run_ab.py --workload showcase). With --quick,
+# a few requests per step. Any provider key in .env works; --model picks the model.
+$showcase = $false; $quick = $false
+foreach ($a in $args) { if ($a -eq "--showcase") { $showcase = $true } }
 foreach ($a in $args) {
     if     ($a -eq "--rebuild")       { $rebuild = $true }
     elseif ($a -eq "--keep-cache")    { $keepCache = $true }
     elseif ($a -eq "--ab")            { $runAb = $true }
     elseif ($a -eq "--no-pin-config") { $pinConfig = $false }
     elseif ($a -eq "--restore")       { $restoreOnly = $true }
+    elseif ($a -eq "--steps")         { $runAb = $true; $pinProfile = "steps" }
+    elseif ($a -eq "--showcase")      { $runAb = $true; $pinProfile = "showcase" }
+    elseif ($a -eq "--quick" -and $showcase) { $quick = $true }
+    elseif ($a -eq "--quick")         { $runAb = $true; $pinProfile = "steps"; $stepArgs += @("--stage", "quick") }
+    elseif ($a -eq "--calibrate")     { $runAb = $true; $pinProfile = "steps"; $stepArgs += @("--stage", "calibrate") }
     else   { $passArgs += $a }
 }
 
@@ -94,10 +109,14 @@ for ($i = 0; $i -lt $passArgs.Count; $i++) {
     elseif ($passArgs[$i] -like "--providers=*") { $abProviders = $passArgs[$i].Substring(12) }
 }
 
+$dryRun = [bool]($pinProfile -and ($passArgs -contains "--dry-run-cost"))
+
 # 1. Docker present + running ---------------------------------------------------
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Die "Docker not found. Install Docker Desktop and retry." }
-docker info *> $null
-if ($LASTEXITCODE -ne 0) { Die "Docker daemon not running. Start Docker Desktop and retry." }
+if (-not $dryRun) {
+    if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Die "Docker not found. Install Docker Desktop and retry." }
+    docker info *> $null
+    if ($LASTEXITCODE -ne 0) { Die "Docker daemon not running. Start Docker Desktop and retry." }
+}
 
 # The compose files the running proxy was started from. `up`/`build` with the base file
 # alone would replace a commercial-stack proxy (docker-compose.commercial.yml) with the
@@ -106,7 +125,7 @@ $ComposeFiles = @('-f', 'docker-compose.yml')
 # Read as JSON: Windows PowerShell strips the inner double quotes of a --format template
 # on the way to docker, so `index .Config.Labels "..."` would never match.
 $runningFiles = ''
-$labelsJson = (docker inspect token-opt-proxy --format '{{json .Config.Labels}}' 2>$null) -join ''
+$labelsJson = if ($dryRun) { '' } else { (docker inspect token-opt-proxy --format '{{json .Config.Labels}}' 2>$null) -join '' }
 if ($LASTEXITCODE -eq 0 -and $labelsJson) {
     $runningFiles = [string](($labelsJson | ConvertFrom-Json).'com.docker.compose.project.config_files')
 }
@@ -122,17 +141,77 @@ if (-not (Test-Path "config/config.yaml")) {
     Info "created config/config.yaml from template"
 }
 
-# 3. .env + the provider key the proxy uses (LLM_KEY_OPENAI) -------------------
-if (-not (Test-Path ".env")) { Die ".env not found at repo root. Copy .env.template -> .env and set LLM_KEY_OPENAI." }
+# 3. .env + the provider key the proxy uses (LLM_KEY_<PROVIDER>) ---------------
+if (-not (Test-Path ".env")) {
+    if (Test-Path ".env.template") {
+        Copy-Item ".env.template" ".env"
+        Die "created .env from .env.template. Put your provider key in it (for example LLM_KEY_OPENAI=sk-..., LLM_KEY_ANTHROPIC=..., LLM_KEY_OPENROUTER=...) and run again."
+    }
+    Die ".env not found at repo root. Create it with your provider key, e.g. LLM_KEY_OPENAI=sk-..."
+}
 $envtext = Get-Content ".env" -Raw
 $openai = [regex]::Match($envtext, '(?m)^\s*LLM_KEY_OPENAI=(.+)$').Groups[1].Value.Trim()
-if (-not $openai) { Die "LLM_KEY_OPENAI is empty in .env - the proxy needs it for real OpenAI calls. Set LLM_KEY_OPENAI=sk-... (you can reuse your OPENAI_API_KEY value)." }
+if ($showcase) {
+    # Any provider: the first LLM_KEY_<PROVIDER> with a value, or the provider of --model.
+    if (-not [regex]::IsMatch($envtext, '(?m)^\s*(?:export\s+)?LLM_KEY_[A-Z0-9_]+=\s*\S+')) {
+        Die "no provider key in .env. Set one, for example LLM_KEY_OPENAI=sk-... or LLM_KEY_ANTHROPIC=... or LLM_KEY_OPENROUTER=..."
+    }
+    python -c "import httpx, litellm, yaml" 2>$null
+    if ($LASTEXITCODE -ne 0) { Die "missing Python packages. Run: pip install -r examples/benchmark/requirements.txt" }
+} elseif (-not $openai) { Die "LLM_KEY_OPENAI is empty in .env - the proxy needs it for real OpenAI calls. Set LLM_KEY_OPENAI=sk-... (you can reuse your OPENAI_API_KEY value)." }
+
+# The showcase's model under test: --model, else the first provider key in .env.
+if ($showcase) {
+    foreach ($line in (Get-Content ".env")) {
+        if ($line -match '^\s*(?:export\s+)?(LLM_KEY_[A-Z0-9_]+)\s*=\s*(.*)$') {
+            Set-Item -Path "Env:$($matches[1])" -Value $matches[2].Trim().Trim('"').Trim("'")
+        }
+    }
+    $modelArg = @(); $rest = @()
+    for ($i = 0; $i -lt $passArgs.Count; $i++) {
+        if ($passArgs[$i] -eq "--model" -and ($i + 1) -lt $passArgs.Count) { $modelArg = @("--model", $passArgs[$i + 1]); $i++ }
+        else { $rest += $passArgs[$i] }
+    }
+    $passArgs = $rest
+    $showModel = (python examples/benchmark/showcase.py which-model @modelArg)
+    if ($LASTEXITCODE -ne 0 -or -not $showModel) { Die "could not choose a model: $showModel" }
+    Info "model under test: $showModel"
+    $stage = if ($quick) { "quick" } else { "measure" }
+    $stepArgs = @("--workload", "showcase", "--showcase-stage", $stage, "--model", $showModel, "--max-spend", "3") + $stepArgs
+} elseif ($pinProfile) { $stepArgs = @("--workload", "steps") + $stepArgs }
+
+# A cost preview sends nothing, so it needs no Docker, no stack and no proxy key.
+if ($dryRun) {
+    python examples/benchmark/run_ab.py @stepArgs @passArgs
+    exit $LASTEXITCODE
+}
+
+# The local stack's own logins: a fresh clone's .env has none and compose will not start.
+python examples/benchmark/fill_logins.py .env
+if ($LASTEXITCODE -ne 0) { Die "could not write the local stack passwords into .env" }
 
 # 4. Proxy API key: env -> .env ROI_PROXY_API_KEY_* -> generate (first run) -----
 $key = $env:PROXY_API_KEY
 # Set PROXY_API_KEY=tok-... in .env to run with a fixed key and pass nothing at the CLI.
 if (-not $key) { $key = [regex]::Match($envtext, '(?m)^\s*(?:export\s+)?PROXY_API_KEY=(.+)$').Groups[1].Value.Trim().Trim('"').Trim("'") }
 if (-not $key) { $key = [regex]::Match($envtext, '(?m)^\s*(?:export\s+)?ROI_PROXY_API_KEY_\w+=(tok-\S+)\s*$').Groups[1].Value }
+# The showcase and per-step runs select a tenant per arm, which needs an ADMIN key. Use the
+# benchmark's own admin key, creating it (and adding it to config/local-keys.json, keeping the
+# keys already there) when there is none - an existing key file no longer blocks a first run.
+if ($showcase) {
+    $key = [regex]::Match($envtext, '(?m)^\s*(?:export\s+)?BENCHMARK_ADMIN_KEY=(.+)$').Groups[1].Value.Trim().Trim('"').Trim("'")
+    if (-not $key) {
+        $bytes = New-Object 'System.Byte[]' 24
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $key = "tok-" + (($bytes | ForEach-Object { $_.ToString("x2") }) -join "")
+        python examples/benchmark/showcase.py add-admin-key $key config/local-keys.json
+        if ($LASTEXITCODE -ne 0) { Die "could not add the benchmark admin key to config/local-keys.json" }
+        Add-Content -Path ".env" -Value "`n# Added by examples/benchmark/run.ps1: the benchmark's admin key (local stack only)`nBENCHMARK_ADMIN_KEY=$key"
+        Info "created a benchmark admin key (saved as BENCHMARK_ADMIN_KEY in .env)"
+        $envtext = Get-Content ".env" -Raw
+        $rebuild = $true   # the proxy reads its key file on start
+    }
+}
 if ((-not $key) -and (-not (Test-Path "config/local-keys.json"))) {
     Info "no proxy key found - generating a local one"
     $bytes = New-Object 'System.Byte[]' 24
@@ -181,7 +260,9 @@ try {
         }
         Info "pinning benchmark config (enabling G01/G05/G06/G08/G19/G22; disabling G28 CCR)..."
         $pinned = $true   # before the write: a half-written pin must still be restored
-        python examples/benchmark/pin_config.py --operator-config $origBackup --providers $abProviders
+        $profileArgs = @(); if ($pinProfile) { $profileArgs = @("--profile", $pinProfile) }
+        if ($showcase) { $profileArgs += @("--model", $showModel) }
+        python examples/benchmark/pin_config.py --operator-config $origBackup --providers $abProviders @profileArgs
         if ($LASTEXITCODE -ne 0) { Die "failed to generate pinned benchmark config." }
     }
 
@@ -211,6 +292,15 @@ try {
         if (-not (Wait-ProxyHealthy 40)) { Die "proxy did not become healthy after pinning config. Check: docker compose logs proxy" }
     }
     if ($pinned) { Info "proxy healthy (pinned benchmark config active)" } else { Info "proxy healthy" }
+    # The compression sidecar loads its model before it serves, so /health answers only when it
+    # is ready; a new volume downloads the model first. Without this wait the first steps run
+    # with compression refused (#246).
+    Info "waiting for the compression sidecar (loads its model on first start)..."
+    $sidecarOk = $false
+    for ($i = 0; $i -lt 100 -and -not $sidecarOk; $i++) {
+        try { $sidecarOk = (Invoke-WebRequest -Uri "http://localhost:8080/health" -TimeoutSec 3 -UseBasicParsing).StatusCode -eq 200 } catch { Start-Sleep -Seconds 3 }
+    }
+    if (-not $sidecarOk) { Die "compression sidecar not ready in ~5min. Check: docker compose logs llmlingua" }
 
     # 6. Clear the RUN's tenant prior-run keys (only its own data) -----------------
     # Flush the tenant the run ACTUALLY executes under, not the X-Tenant-ID label. An
@@ -272,13 +362,18 @@ try {
         # Mirror the proxy's LLM_KEY_OPENAI to OPENAI_API_KEY so arm A can authenticate.
         if (-not $env:OPENAI_API_KEY) { $env:OPENAI_API_KEY = $openai }
         Info "running A/B benchmark (proxy vs direct)..."
-        python examples/benchmark/run_ab.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @passArgs
+        python examples/benchmark/run_ab.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @stepArgs @passArgs
     } else {
         Info "running benchmark..."
         python examples/benchmark/run_benchmark.py --api-key $key --tenant $benchTenant --sidecar-url "http://localhost:8080/compress" @passArgs
     }
     $rc = $LASTEXITCODE
     if ($rc -ne 0) { Info "run finished with exit status $rc (see the runner's output above)" }
+    if ($showcase) {
+        $report = Get-ChildItem "examples/benchmark/temp/showcase_run" -Recurse -Filter "report.html" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($report) { Info "report: $($report.FullName)"; Start-Process $report.FullName }
+    }
 } finally {
     # Runs on success, on failure, on Die (exit), and on Ctrl+C.
     if ($pinned) {

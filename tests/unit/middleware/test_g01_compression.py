@@ -336,7 +336,9 @@ async def test_call_llmlingua_skips_compression_when_no_token_can_be_had(monkeyp
     with patch("httpx.AsyncClient", return_value=mock_client):
         out = await _call_llmlingua("https://llmlingua-svc-abc123-el.a.run.app/compress",
                                     "some long text here", 0.5)
-    assert out == "some long text here" and not mock_client.post.called
+    # None, not the text: a failed call must be tellable from "nothing to remove", or the
+    # result cache would remember an outage as a property of the message.
+    assert out is None and not mock_client.post.called
 
 
 # ─── Deterministic regex prose fallback (Step 2c) ─────────────────────────────

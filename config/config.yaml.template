@@ -383,6 +383,14 @@ providers:
   - openrouter/nvidia/nemotron-3-ultra-550b-a55b:free   # Nemotron 3 Ultra (free)
   model_prefixes:
   - openrouter/
+  # How the proxy's own summary calls (history compaction, context budget) ask for no
+  # reasoning. OpenRouter keeps a model's default reasoning on unless told otherwise, and that
+  # reasoning can spend the whole summary budget and return an empty summary. Never applied
+  # to the caller's own requests.
+  no_reasoning_params:
+    extra_body:
+      reasoning:
+        enabled: false
 # OpenCode Zen — curated OpenAI-compatible gateway (config-only, generic adapter). Send models
 # as "opencode/<model>" e.g. opencode/deepseek-v4-pro; the "opencode/" prefix is stripped before
 # the upstream call. Key via LLM_KEY_OPENCODE.
@@ -701,6 +709,34 @@ groups:
     reduction_threshold: 0.95
     compress_user_messages: false
     compress_system_prompt: false
+    # What the sidecar made of a message is remembered in Redis, under the tenant's key
+    # prefix, so a chat that resends its history sends the sidecar only what is new. While
+    # the sidecar answers, the model gets the same text with it on or off (if a call times
+    # out, a remembered result is used where the sidecar step would have been skipped).
+    # An entry holds the compressed text only when it was usable (shorter and faithful),
+    # otherwise a marker with no text. Nothing is stored for
+    # a request in which PII was found and left in the text, or for system messages, and
+    # a request sent with x_no_cache neither reads nor writes. Size Redis for it.
+    result_cache:
+      enabled: true
+      ttl_seconds: 3600          # renewed each time an entry is used
+    # Compress only the oldest N eligible messages of a conversation (0 = all). Bounds
+    # how long a long history takes the first time it is seen, and LOWERS the tokens
+    # saved on it. Chosen by position in the history as the caller sends it (turns that
+    # history compaction drops count too), so while these settings stay the same the
+    # limit never changes history already sent. With compaction on, later messages in the kept window may go uncompressed.
+    max_compressed_messages: 0
+    # How many messages of one request are with the sidecar at once (1 = one at a time).
+    # The text sent is the same at any value while every call answers within the 10 s timeout
+    # (a call that does not is sent as written). Raise it only for a sidecar with spare cores,
+    # after measuring: on a 2-CPU sidecar, 2 was slower than 1 and, with several long chats
+    # together, ran far more calls into the timeout.
+    sidecar_concurrency: 1
+    # A message holding more than this many DIFFERENT negation or scope words (not, only,
+    # unless, up to, before ...) is sent as written without calling the sidecar (0 = call for
+    # every message). Its result was almost always refused as unfaithful; skipping gives up
+    # a little of the saving (1.4% of it on five long chats) for fewer calls (25%).
+    max_qualifier_words: 2
     # Layered composition, opt-in per request: a system message that carries a
     # `layer_context` object (e.g. {"domain": "billing", "task_description": "..."}) has
     # its content REPLACED by these layers, filled from that object. Messages without it
@@ -1162,6 +1198,8 @@ groups:
                                      # part kept); the rest is dropped unread. Reading it all on
                                      # every request would cost about what sending it costs.
     summary_model: gpt-4o-mini
+    summary_retry_max_tokens: 2048   # one retry when the summary stops at its cap (empty: a reasoning
+                                     # model thought it away; or cut off mid-notes); 0 = no retry
     skills_enabled: false
     skills_qdrant_enabled: true      # false → G7's hybrid search + reranker, not a vector search
     skills_qdrant_collection: agent_skills
@@ -1735,6 +1773,7 @@ groups:
     summary_max_turns: 80          # how much of the old span the summariser actually reads —
                                    # too low and the MIDDLE of a long thread never reaches it
     summary_max_tokens: 400        # length cap on the summary it writes back
+    summary_retry_max_tokens: 2048 # one retry when the summary stops at that cap (empty or cut off)
     summary_max_input_tokens: 24000  # hard SIZE cap on what is sent to the summariser (a
                                    # message count alone cannot stop an oversized span from
                                    # exceeding the summariser model's own window)

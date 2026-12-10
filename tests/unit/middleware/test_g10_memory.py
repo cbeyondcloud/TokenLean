@@ -157,6 +157,19 @@ class TestSessionState:
         assert self._session_context(later) == ["[Session context]\nsummary 1"]
         assert len(summarised) == 2
 
+    async def test_an_unusable_summary_never_replaces_the_stored_memory(self, make_ctx):
+        """#241: an empty, cut-off (#239) or unavailable summary used to overwrite what the
+        session remembered, and "[summary unavailable]" was later sent to the model."""
+        redis, summarised = _SessionRedis(), []
+        await self._request(make_ctx, redis, _turns("q1"), summarised)
+        for unusable in ("", "[summary unavailable]"):
+            with patch("middleware.g10_memory._get_redis", return_value=redis),                  patch("middleware.g10_memory._summarise", new=AsyncMock(return_value=unusable)):
+                from middleware.g10_memory import G10Memory
+                ctx = make_ctx(_turns("q2"), params={"x_session_id": "s1"})
+                ctx.config["groups"]["G10_memory"]["sliding_window_turns"] = 50
+                await G10Memory().process_request(ctx)
+            assert json.loads(next(iter(redis.store.values())))["summary"] == "summary 1"
+
     async def test_the_session_counts_the_turns_the_client_sent_not_those_left_after_the_window(
             self, make_ctx):
         redis, summarised = _SessionRedis(), []
@@ -278,6 +291,35 @@ class TestSlidingWindowToolPairing:
         # Still trimmed (a summary system message was injected).
         assert any("summary" in (m.get("content") or "") for m in ctx.messages
                    if m.get("role") == "system")
+
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("summary", ["", "  ", "[summary unavailable]"])
+    async def test_no_summary_keeps_the_history_as_sent(self, make_ctx, summary):
+        """Replacing turns with an empty summary deletes them; keep them and save nothing."""
+        from middleware import g10_memory
+        msgs = [{"role": "system", "content": "sys"}] + [
+            {"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"}
+            for i in range(20)]
+        ctx = make_ctx([dict(m) for m in msgs])
+        with patch.object(g10_memory, "_summarise", new_callable=AsyncMock,
+                          return_value=summary) as summ:
+            await g10_memory._apply_sliding_window(ctx, window=2, summary_model="m")
+        assert summ.await_count == 1
+        assert ctx.messages == msgs
+        assert not [s for s in ctx.savings.step_savings if s.group == "G10"]
+
+    @pytest.mark.asyncio
+    async def test_the_retry_budget_comes_from_config(self, make_ctx):
+        from middleware import g10_memory
+        msgs = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i}"}
+                for i in range(20)]
+        ctx = make_ctx(msgs)
+        ctx.config["groups"]["G10_memory"]["summary_retry_max_tokens"] = 999
+        with patch.object(g10_memory, "_summarise", new_callable=AsyncMock,
+                          return_value="s") as summ:
+            await g10_memory._apply_sliding_window(ctx, window=2, summary_model="m")
+        assert summ.await_args.kwargs["empty_retry_max_tokens"] == 999
 
 
 # ── The lookup query and the skills threshold are the group's settings ───────

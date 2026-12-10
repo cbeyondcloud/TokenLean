@@ -31,7 +31,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from middleware import RequestContext, resolve_group_config
 from middleware import langfuse_tracing
-from middleware.history_utils import safe_window_split, summarise_turns
+from middleware.history_utils import (
+    DEFAULT_SUMMARY_RETRY_MAX_TOKENS, safe_window_split, summarise_turns,
+)
 from middleware.prose_compress import compress_text
 from savings.calculator import count_messages_tokens
 
@@ -253,6 +255,8 @@ async def _summary_for_span(
     summary = await summarise_turns(
         to_summarise, summary_model, ctx,
         max_turns=max_turns, max_tokens=max_tokens, max_input_tokens=max_input,
+        empty_retry_max_tokens=int(cfg.get("summary_retry_max_tokens",
+                                           DEFAULT_SUMMARY_RETRY_MAX_TOKENS) or 0),
     )
     if summary and summary != _SUMMARY_UNAVAILABLE:
         await _cached_summary_put(_key(len(span)), summary, ttl)

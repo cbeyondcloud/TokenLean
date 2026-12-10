@@ -10,6 +10,47 @@ vs `final_tokens_sent`), plus a config-priced cost estimate and an automated qua
 
 ---
 
+## See it yourself: each step at its best (any provider, one command)
+
+```powershell
+# 1. put any provider's key in .env at the repo root, e.g. LLM_KEY_OPENAI=sk-...,
+#    LLM_KEY_ANTHROPIC=..., LLM_KEY_GEMINI=... or LLM_KEY_OPENROUTER=...
+# 2. pip install -r examples/benchmark/requirements.txt
+.\examples\benchmark\run.ps1 --showcase --quick      # Windows
+./examples/benchmark/run.sh --showcase --quick       # Linux / macOS
+```
+
+On a fresh clone the launcher writes the local stack's own random passwords into `.env`;
+your provider key is the only thing you add. `--dry-run-cost` needs no Docker.
+
+Each proxy step runs on a few requests written for it (long pasted documents for prompt
+compression, repeated questions for the answer cache, a 40-tool agent for tool loading, ...),
+once directly to your provider and once through the proxy with only that step on. It ends by
+opening `report.html`: per step, the input-token saving, how many requests it acted on, whether
+the answers kept their facts, and what you would need to configure. Drop `--quick` to run every
+measure request; `--model <name>` picks the model; `--dry-run-cost` prints the bill first.
+
+These are **best cases**, labelled so: traffic built for one step, never added together. Your
+mix will save less. For what a default install saves on recorded real agent sessions, see
+`--steps` below. How it works: [showcase.py](showcase.py); the data: [showcase/](showcase/)
+(written in-house, seeded, see [DATA_LICENSES.md](DATA_LICENSES.md)).
+
+How to read what it prints:
+
+- **A figure holds for the model it was measured on.** Each card names its model, and a run on a
+  model other than the one the settings were chosen on is flagged: a setting that kept every fact
+  on one model can lose some on another.
+- **A step with no figure says why** ("needs your setup", "no setting kept the facts", or the
+  facts lost). A figure is never shown for answers that lost a fact the direct answer had.
+- **Free models make weaker evidence.** A free tier answers only a few requests a minute
+  (OpenRouter's free models: 20), so some calls, summary calls included, are refused and the steps
+  that make them look worse; with six requests per step on `--quick` a result can flip between
+  runs. For a figure you would quote, use a cheap paid model without `--quick`.
+- **Reasoning models** get a 4,000-token answer budget by default, because they spend part of it
+  thinking; `--showcase-answer-tokens` changes it.
+- **The first run is slower:** it builds the images and the compression sidecar downloads its model
+  (the launcher waits for it). Later runs reuse both.
+
 ## Quick start — steps to run
 
 Run everything **from the repo root**. The launcher checks prerequisites, starts
@@ -280,6 +321,13 @@ billed usage** on both arms, priced from a checked-in dated `prices.json` applie
 Nothing is self-reported: a proxy cache hit shows as **0 provider tokens** (that's the product
 working), and quality is gated on both arms.
 
+**Savings per step.** `run.ps1 --steps` (or `run.sh --steps`) replays the recorded agent sessions
+through one proxy tenant per step, plus a control with every step off, the default install and the
+recommended settings, and lists every step G00-G32 with its figure or the reason it has none. Start
+with `--quick --dry-run-cost`. How it works and how to read it:
+[run_ab.md → Savings per step and blended](run_ab.md#savings-per-step-and-blended---workload-steps).
+No per-step figures are published here yet.
+
 ### Recognized-standard datasets, verbatim
 
 We invent no question content. Items come verbatim (pinned revision + citation) from public,
@@ -310,12 +358,12 @@ warm burst — every original precedes its repeats):
 - **prose / reasoning** (`--workload standard`, cold) — first-occurrence items with **G05 caching
   bypassed**. Savings come only from the *stateless* optimisations (compression, routing, pruning,
   lazy tools). The **indisputable floor** — nobody can claim we shaped the data. Genuinely low on
-  the small, stateless recognized-Q&A items (~2–4%; the internal 38% prose figure comes from
+  the small, stateless recognized-Q&A items (the internal 38% prose figure comes from
   production-scale documents, not one-line questions). One **disclosed** `ops` profile (verbose
   DevOps payloads — pasted JSON/logs/config, flagged in `DATA_LICENSES.md` as **not** a recognized
   benchmark) is included alongside them because the recognized Q&A sets are too small/stateless to
-  exercise the **structured-pruning (G19) / dedup (G22)** levers on a first-ask; those payloads read
-  ~43% and lift the combined prose lever to ~8%. We report whatever `ops` yields — it is never tuned.
+  exercise the **structured-pruning (G19) / dedup (G22)** levers on a first-ask. We report whatever
+  `ops` yields — it is never tuned.
 - **cache** (`--workload cache`) — a **disclosed** warm-repeat burst (verbatim repeats, L1 exact-match
   via `x_cache_semantic:false`) that reproduces the caching lever at **0 quality loss**.
 - **agentic** (`--workload agentic`) — a multi-turn BFCL tool loop run on both arms. It reproduces
@@ -326,7 +374,6 @@ warm burst — every original precedes its repeats):
   `DATA_LICENSES.md`). The response-side tool-output-projection lever (G14/G15) still
   **structurally cannot fire in a live single-loop A/B** — it reads a `function.result` field a
   live model never emits — so this slice remains below the internal 46%, disclosed, not hidden.
-  **The previously published ~12% predates the result-sizing change and is awaiting re-run.**
 
 **And one probe that is deliberately NOT a savings workload:**
 
@@ -353,12 +400,11 @@ items flip under model nondeterminism even at temperature-0), so treat them as b
 | Workload | Token savings | Notes |
 |---|---|---|
 | cache | **90–93%** | warm repeats served locally; 0 fact drops on both runs |
-| agentic | **21–27%** (n=2) | tool-catalogue pruning (G08/G16) **plus** request-side pruning of the tool results, which only became measurable once the mocked results were realistically sized (2026-09-10). The previously published ~12% was measured against twelve-token stubs. 2–4 of 15 episodes drop a tool the direct arm called (`multi_turn_base_52` and `_55` every run, others intermittently) |
-| prose (cold, recognized Q&A) | **~2.5%** default · **~3.6%** with `--compress-user` | stateless floor on public items; see the two-sided note below |
-| ops (cold, production-shaped) | **44.0%** default · **42.8%** with `--compress-user` | G19/G22 structured-pruning on verbose DevOps payloads; disclosed **non**-benchmark |
+| agentic | not quoted | tool-catalogue pruning (G08/G16) plus request-side pruning of the tool results. Swings too much between runs on 15 episodes to state a figure, and some episodes drop a tool the direct arm called |
+| prose (cold, recognized Q&A) | not quoted | stateless floor on public items; low |
+| ops (cold, production-shaped) | not quoted | G19/G22 structured pruning on verbose DevOps payloads; disclosed **non**-benchmark |
 | reasoning (cold) | **0.3%** | reasoning traffic barely compresses — honest |
-| combined prose lever | **8%** default · **9%** with `--compress-user` | `rag`+`chat`+`ops` cold, the figure the blend consumes |
-| **illustrative blend** | **34.4–36.0%** | disclosed weighted average (`--weights` tunable), **not** a headline |
+| **illustrative blend** | not quoted | disclosed weighted average (`--weights` tunable), **not** a headline |
 | provider cache read/write | **read 91.0% direct · 90.6% proxy** · write **not reported by OpenAI** | `--workload provider-cache`, measured 2026-09-16 on `gpt-4o-mini`, 12 calls per arm, $0.046. Absolute: direct 140,800 cache-read of 154,650 prompt tokens; proxy 136,576 of 150,786. **Not a savings figure and not in the blend.** See the two findings below |
 
 Measured 2026-09-10 on `gpt-4o-mini` at temperature-0, one run per side, $0.19 total. Both sides
@@ -387,20 +433,20 @@ synonyms is loose enough to manufacture passes; so it is reported as a regressio
 here rather than graded away.
 
 **What the opt-in actually bought, and cost.** Turning compression on moved the combined prose
-lever from 8% to 9% — about one point — and **dropped two checked facts that the default side kept**
+lever by about a point and **dropped two checked facts that the default side kept**
 (`ops-0001` lost the retry count `5`; `ops-0007` lost `insufficient memory`). It also made the `ops`
-profile slightly *worse* on tokens, 44.0% down to 42.8%. On this corpus the opt-in is a bad trade,
+profile slightly *worse* on tokens. On this corpus the opt-in is a bad trade,
 which is consistent with it shipping off. That is the whole point of publishing both sides: the
 compressed number is not the better number.
 
 **Run-to-run variance is real and larger than that gap.** The two runs differ on slices
-`--compress-user` does not touch at all — agentic read 26.9% then 21.4%, cache 93.2% then 90.3%.
+`--compress-user` does not touch at all — the agentic slice most, cache from 93.2% to 90.3%.
 Treat every figure above as a band, and never compare a one-point difference across two runs.
 
 
 The **illustrative blend** (`--workload full`) is `Σ wᵢ·savingᵢ` over the reproducible parts, with
 default balanced weights `cache=0.30 prose=0.35 agentic=0.20 reasoning=0.15` echoed (with citations)
-into `ab_results.json`; the **prose lever** is the combined `rag`+`chat`+`ops` cold savings (≈8%). It
+into `ab_results.json`; the **prose lever** is the combined `rag`+`chat`+`ops` cold savings. It
 lands **below the internal 54.1% by construction** — agentic is only partially live-reproducible and
 the recognized public prose payloads are small — and **we never tune the weights (or the `ops` data)
 to hit a target**: change the weights with `--weights` and recompute the blend yourself.

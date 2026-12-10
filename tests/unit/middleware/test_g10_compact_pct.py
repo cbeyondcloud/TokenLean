@@ -109,7 +109,8 @@ def _ctx(make_ctx, minimal_config, pct, messages=None, **g10):
 def summariser(monkeypatch):
     calls = []
 
-    async def fake(turns, model, ctx, max_turns=20, max_tokens=150, max_input_tokens=0):
+    async def fake(turns, model, ctx, max_turns=20, max_tokens=150, max_input_tokens=0,
+                   empty_retry_max_tokens=0):
         calls.append({"turns": len(turns), "max_turns": max_turns,
                       "max_input_tokens": max_input_tokens})
         return "summary"

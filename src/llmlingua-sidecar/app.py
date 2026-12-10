@@ -11,8 +11,10 @@ POST /health
   Response: { "status": "ok" }
 """
 import asyncio
+import bisect
 import logging
 import os
+import re
 import threading
 from contextlib import asynccontextmanager
 from typing import List, Optional
@@ -29,6 +31,10 @@ _load_lock = threading.Lock()
 # Compressions run in worker threads, this many at once: one CPU instance serves every caller,
 # and more threads would only split it further.
 _COMPRESS_SLOTS = asyncio.Semaphore(max(1, int(os.getenv("LLMLINGUA_CONCURRENCY", "2"))))
+# A call that has not started after this long is refused, uncomputed: the proxy gives up after
+# 10 s, so work started late is finished for nobody. Time, not a count: short texts clear a long
+# queue in time.
+_MAX_WAIT_S = max(0.1, float(os.getenv("LLMLINGUA_MAX_WAIT_SECONDS", "6")))
 
 # Tokens LLMLingua-2 must never drop. Sentence punctuation keeps structure; the
 # date/time/id separators ("-", ":", "/") keep values like "2023-10-18",
@@ -43,10 +49,112 @@ _FORCE_RESERVE_DIGIT_DEFAULT = os.getenv(
     "LLMLINGUA_FORCE_RESERVE_DIGIT", "true"
 ).strip().lower() in ("1", "true", "yes")
 
+# LLMLingua-2 hands back its tokens re-joined with spaces, so "$612,400" can come back as
+# "$ 612, 400" and "days'" as "days '", and the model then copies that into its answer (#238).
+# A figure or word is put back only when the text it was taken from has it written without
+# spaces, at a place the compressed text has not already used: tokens keep their order, so each
+# one is matched once and in sequence, and a "4, 5" left where a word was dropped between a "4"
+# and a "5" is never read as the "4,5" the text also contains.
+_CURRENCY = "[$€£₹]"
+_NUMBER = _CURRENCY + r"?\d+(?:[.,:/-]\d+)*%?"
+# The apostrophes text arrives with, the same set the proxy's faithfulness check reads.
+_APOS = "'’‘ʼ´`′＇"
+_WORD = r"(?<![A-Za-z])[A-Za-z]+[" + _APOS + r"][A-Za-z]*"  # not from mid-word: stays linear
+_PLAIN_TOKENS = re.compile(_NUMBER + "|" + _WORD)
+_SPACED_NUMBER = re.compile(
+    r"(?:" + _CURRENCY + r"[ 	]*)?\d+(?:[ 	]*[.,:/-][ 	]*\d+)*(?:[ 	]*%)?")
+_SPACED_WORD = re.compile(r"(?<![A-Za-z])([A-Za-z]+)[ 	]*([" + _APOS + r"])[ 	]*([A-Za-z]*)")
+_TRAILING_GROUP = re.compile(r"[ 	]*[.,:/-][ 	]*\d+(?:[ 	]*%)?$")
+
+
+def _rejoin_split_tokens(original: str, compressed: str) -> str:
+    """Undo the spaces LLMLingua-2 puts inside amounts, dates and contractions of the original."""
+    index = {}
+    for i, found in enumerate(_PLAIN_TOKENS.finditer(original)):
+        index.setdefault(found.group(0), []).append(i)
+    if not index:
+        return compressed
+
+    def take(token, cursor):
+        """Use the next place at or after the cursor where the original has this token."""
+        places = index.get(token)
+        k = bisect.bisect_left(places, cursor[0]) if places else 0
+        if not places or k == len(places):
+            return False
+        cursor[0] = places[k] + 1
+        return True
+
+    numbers, words = [0], [0]
+    seen = {}
+
+    def written(text):
+        """Whether the original holds this text; one scan per distinct text, not per match."""
+        if text not in seen:
+            seen[text] = text in original
+        return seen[text]
+
+    def fix_number(match):
+        text, rest = match.group(0), ""
+        while True:
+            joined = re.sub(r"[ 	]+", "", text)
+            if (joined == text or not written(text)) and take(joined, numbers):
+                return joined + rest
+            cut = _TRAILING_GROUP.search(text)  # "$ 1, 200, 15": try "$ 1, 200" and keep ", 15"
+            if not cut or cut.start() == 0:
+                return match.group(0)
+            text, rest = text[:cut.start()], text[cut.start():] + rest
+
+    def fix_word(match):
+        """(text, end): the text for compressed[match.start():end]. Only a word whose mark is put
+        back on its own ends at the mark, so its tail is read again as the head of the next
+        word; a spaced word that cannot be put back is left whole, as quoted words are."""
+        spaced = match.group(0)
+        head, mark, tail = match.groups()
+        # "don ' t" is one word; "days ' written" is "days'" then a word
+        if take(head + mark + tail, words):  # a spaced form the original itself has is only counted
+            return (spaced if written(spaced) else head + mark + tail), match.end()
+        if tail and take(head + mark, words):
+            return head + mark, match.end(2)
+        return spaced, match.end()
+
+    text = _SPACED_NUMBER.sub(fix_number, compressed)
+    out, pos = [], 0
+    while True:
+        match = _SPACED_WORD.search(text, pos)
+        if not match:
+            break
+        replacement, end = fix_word(match)
+        out += [text[pos:match.start()], replacement]
+        pos = end
+    return "".join(out) + text[pos:]
+
+
 # Bounds on one request. The sidecar runs a single CPU instance, so one oversized text
 # holds it up for every other caller; the proxy skips compression on a refusal.
 _MAX_TEXT_CHARS = int(os.getenv("LLMLINGUA_MAX_TEXT_CHARS", "200000"))
 _MAX_FORCE_TOKENS = 64
+
+
+def _skip_padding(model):
+    """Run the model up to the last real token of a batch, not on the padding after it.
+
+    LLMLingua-2 pads every chunk to 512 tokens and masks the padding, so reading it costs
+    time and changes nothing. The logits are padded back to the length the library expects."""
+    forward = model.forward
+
+    def forward_real_length(input_ids=None, attention_mask=None, **kwargs):
+        import torch
+
+        # the last position any row uses, not a count: a masked token inside a text (a
+        # literal "[PAD]") must not cut off the real tokens after it
+        length = int(attention_mask.any(dim=0).nonzero().max()) + 1
+        out = forward(input_ids=input_ids[:, :length],
+                      attention_mask=attention_mask[:, :length], **kwargs)
+        out.logits = torch.nn.functional.pad(
+            out.logits, (0, 0, 0, input_ids.shape[1] - length))
+        return out
+
+    model.forward = forward_real_length
 
 
 def _get_compressor():
@@ -57,11 +165,13 @@ def _get_compressor():
             if _compressor is None:
                 try:
                     from llmlingua import PromptCompressor
-                    _compressor = PromptCompressor(
+                    compressor = PromptCompressor(
                         model_name="microsoft/llmlingua-2-bert-base-multilingual-cased-meetingbank",
                         use_llmlingua2=True,
                         device_map="cpu",
                     )
+                    _skip_padding(compressor.model)
+                    _compressor = compressor  # published only once it is ready
                     logger.info("LLMLingua-2 model loaded")
                 except Exception as exc:
                     logger.error("Failed to load LLMLingua-2: %s", exc)
@@ -120,13 +230,18 @@ async def compress(req: CompressRequest):
         )
 
     try:
+        await asyncio.wait_for(_COMPRESS_SLOTS.acquire(), _MAX_WAIT_S)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=503, detail="busy: no compression slot in time") from None
+    try:
         # CPU-bound (and the model load, if startup could not do it): never on the event loop,
         # which keeps /health and the queue of other callers moving.
-        async with _COMPRESS_SLOTS:
-            return await asyncio.to_thread(_compress, req)
+        return await asyncio.to_thread(_compress, req)
     except Exception as exc:
         logger.error("Compression failed: %s", exc)
         raise HTTPException(status_code=500, detail=f"Compression error: {str(exc)}") from exc
+    finally:
+        _COMPRESS_SLOTS.release()
 
 
 def _compress(req: CompressRequest) -> CompressResponse:
@@ -142,7 +257,7 @@ def _compress(req: CompressRequest) -> CompressResponse:
         force_tokens=req.force_tokens or _DEFAULT_FORCE_TOKENS,
         force_reserve_digit=reserve_digit,
     )
-    compressed = result.get("compressed_prompt", req.text)
+    compressed = _rejoin_split_tokens(req.text, result.get("compressed_prompt", req.text))
     return CompressResponse(
         compressed=compressed,
         original_length=len(req.text),

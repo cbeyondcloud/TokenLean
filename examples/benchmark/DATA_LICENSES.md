@@ -45,11 +45,25 @@ System prompts, tool definitions, tool results and conversations are the dataset
 Attribution: *SWE-rebench* (Nebius); *SWE-smith* and *SWE-agent* (Yang et al., Princeton/Stanford);
 *tau-bench* (Yao et al., Sierra); *Toucan* (Xu et al.); *LongMemEval* (Wu et al., 2024).
 
+**Calibration sets** (`--set calibration`, `--set heldout`, `--step-calibration`) come from the same
+sources, revisions and licences as the rows above: the sessions that follow the published ones in each
+source's seeded order, so none is in the published set. `--step-calibration` covers `traj_support`
+and both MCP rows (10 sessions each) for the per-step benchmark's recommended settings.
+
 **Looked at and left out**, so the gap is on the record: `ScaleAI/MCP-Atlas` (CC BY 4.0, but it
 publishes no tool definitions, so the request an agent sends cannot be rebuilt); tau2-bench result
 files (no tool definitions either); ITBench-Trajectories (non-commercial); BrowseComp-Plus
 trajectories (no licence); GAIA (gated); `Salesforce/APIGen-MT-5k`, LoCoMo, WebLINX
 (non-commercial). Ops/incident agents and deep-research agents are therefore **not measured**.
+
+## Showcase sets (`--workload showcase`)
+
+`showcase/<step>.jsonl` is **written in-house** by `build_showcase.py`, one set per proxy step,
+each built to be the kind of traffic that step acts on (long pasted documents for prompt
+compression, repeated questions for the answer cache, and so on). It is not drawn from any
+public benchmark and is not presented as one: every figure from it is labelled "on traffic
+built for this step". Apache-2.0 (this repo). The generator is seeded; `showcase/MANIFEST.json`
+holds each file's sha256, and `build_showcase.py --check` confirms the files match the seed.
 
 ## Share-alike / attribution notices
 

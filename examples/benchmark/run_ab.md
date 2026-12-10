@@ -227,7 +227,7 @@ blend is derived arithmetic (see below).
   The cold pass also carries one **disclosed** `ops` profile — verbose DevOps payloads (pasted
   JSON/logs/config) flagged in `DATA_LICENSES.md` as **not** a recognized benchmark — because the
   small recognized-Q&A items don't exercise the **structured-pruning (G19) / dedup (G22)** levers on
-  a first-ask. `ops` reads ~43% and lifts the combined prose lever (`rag`+`chat`+`ops`) to ~8%; it is
+  a first-ask. It is part of the combined prose lever (`rag`+`chat`+`ops`) and is
   facts-gated and never tuned to a target.
 - **cache** — a **disclosed** warm-repeat burst from `cache_schedule.json` (verbatim repeats, L1
   exact-match via `x_cache_semantic:false`) that reproduces the caching lever at **0 quality loss**.
@@ -235,8 +235,8 @@ blend is derived arithmetic (see below).
 - **agentic** — a multi-turn BFCL tool loop (`agentic_dataset.jsonl`) run on both arms via
   `run_episode`. Reproduces the **tool-catalogue-pruning** lever (G08/G16) only; the larger
   tool-output-projection lever (G14/G15) **structurally cannot fire in a live single-loop A/B** (it
-  acts on `role:"tool"` results a live model never inlines), so this reads ~12% (run-variable 7–22% over 7 runs
-  under model nondeterminism) vs the internal 46% — disclosed, not hidden. Graded by a **relative
+  acts on `role:"tool"` results a live model never inlines), so it reads below the internal 46% and swings
+  widely between runs under model nondeterminism — disclosed, not hidden. Graded by a **relative
   tool-trajectory gate** (the proxy arm's tool calls must cover the direct arm's, minus forbidden)
   alongside the answer facts gate.
 
@@ -394,18 +394,83 @@ compression on or off, coding differences could not be told apart from chance; t
 certify 0 as free of quality effects at this sample size. Long chat had too few graded requests
 to settle either way.
 
+### Each step at its best (`--workload showcase`)
+
+Per step, a small set of requests written for it (`showcase/<step>.jsonl`, in-house, seeded; see
+`DATA_LICENSES.md`), once direct and once through a tenant with only that step on, at the setting
+chosen from a short grid on a separate search split and frozen before the measure split runs
+([`showcase.py`](showcase.py)). Answers are graded by their gold facts, the same relative rule as
+the other workloads: a step whose answers lose a fact the direct answer kept shows no figure.
+Steps that need your setup (a rule, a tool registry, a small window) are labelled, and steps whose
+saving depends on traffic (cache repeat rate, bypass share) are shown at several rates.
+
+```powershell
+.\examples\benchmark\run.ps1 --showcase --dry-run-cost   # the bill, nothing sent, no Docker
+.\examples\benchmark\run.ps1 --showcase --quick          # 6 requests per step
+.\examples\benchmark\run.ps1 --showcase                  # every measure request, then report.html
+```
+
+`--model provider/model` picks the model (default: the first provider with a key in `.env`);
+`--showcase-steps G05,G16` runs only those; `--showcase-answer-tokens` sets the answer budget
+(default 4,000). Best cases on purpose, never blended and never added together; what a default
+install saves on real sessions is the `--steps` run below.
+
+### Savings per step and blended (`--workload steps`)
+
+The recorded sessions above, replayed once direct and once per **arm**. Each arm is a tenant of the
+same running proxy with its own `tenants.<id>.groups` overlay, so no config is rewritten between
+arms. The arms and every rule below live in [`step_arms.py`](step_arms.py) and
+[`step_workload.py`](step_workload.py).
+
+```powershell
+.\examples\benchmark\run.ps1 --quick --dry-run-cost   # bill per arm, nothing sent
+.\examples\benchmark\run.ps1 --quick                  # two sessions per scenario, every arm
+.\examples\benchmark\run.ps1 --calibrate              # chooses the recommended settings
+.\examples\benchmark\run.ps1 --steps --max-spend 19   # the final run on the published set
+```
+
+(`run.sh` takes the same flags.) The launcher pins `pin_config.py --profile steps`, which writes one
+tenant per arm. The key must be an **admin** key: a tenant key ignores `X-Tenant-ID`, and the run
+refuses to start when the proxy answers as the wrong tenant. On a stack with strict key policy
+(`BYOK_ENFORCE=true`) the arm tenants hold no provider key and are refused, so run with it off.
+
+| Arm | What it is |
+|---|---|
+| `defaults` | the default install: the **out of the box** column and its blend |
+| `recommended` | the settings that passed calibration, per workload class (conversation / tool and coding agents): the **recommended settings** column |
+| `control` | every optimisation step off. Its billed prompt tokens must equal the direct arm's exactly, or the results are marked not publishable |
+| `step-GNN` | control plus one step: its own figure. Offered every scenario; a seeded probe of five final checkpoints decides whether the step acts there, and a scenario where it does not is listed under "does not act here" |
+| `step-G05` | the answer cache: pass 1 must show no hits, pass 2 repeats every request. An instrument, outside the blend |
+
+Every step G00-G32 is listed in the results, with its figure or the reason it has none.
+
+**Rules.** A step's figure is the provider's billed prompt tokens, direct against its own arm, over
+every request of the scenario, with every provider call the proxy made counted. Beside it: on how
+many requests the step acted. Quality has three verdicts from the requests where the direct arm also
+answered twice: *held*, *not held* (p < 0.05, the figure is withheld and the scenario counts no
+saving in the blend), or *inconclusive* (shown with its pair counts). The blend is Σ saved ÷ Σ direct
+over the seven published scenarios, withheld if a pooled test over every pair says quality did not
+hold. Per-step figures do not add up to the blend: steps overlap.
+
+**Folders.** Each stage runs in `temp/steps_run/<stage>-<hash>`, named by its run manifest (model,
+config, dataset, grader, arms), so a free or quick run is never resumed into a paid one.
+`--report-only` rebuilds `step_results.json` and `step_results.md` from the log without a call.
+
+**Calibration data.** `build_trajectory_dataset.py --set calibration` (long chat and coding) and
+`--step-calibration` (support and both MCP scenarios), both the sessions that follow the published
+ones in each source's seeded order.
+
 ### The illustrative blend (`--workload full`)
 
 `full` also prints a **disclosed weighted average** of the reproducible parts —
 `Σ wᵢ·savingᵢ` over `{cache, agentic, prose, reasoning}` — with default balanced weights
 `cache=0.30 prose=0.35 agentic=0.20 reasoning=0.15`, overridable via
 `--weights cache=..,agentic=..,prose=..,reasoning=..`. The weights + their citations are echoed into
-`ab_results.json` under `meta.blend` (the **prose** lever = combined `rag`+`chat`+`ops` cold savings,
-≈8%). There is **no authoritative token-level split of enterprise LLM traffic**, so the defaults are
+`ab_results.json` under `meta.blend` (the **prose** lever = combined `rag`+`chat`+`ops` cold savings). There is **no authoritative token-level split of enterprise LLM traffic**, so the defaults are
 labelled **ILLUSTRATIVE** — never tuned to land on a target. The blend lands **below the internal
 54.1% by construction** (agentic only partially live-reproducible; recognized public prose payloads
-are small/stateless); recompute it with your own weights to see the sensitivity. On OpenAI at the
-default weights it prints **~32%** (31–34% across runs, inheriting the agentic lever's spread).
+are small/stateless); recompute it with your own weights to see the sensitivity. No blend figure is quoted
+here: it inherits the agentic lever's spread.
 
 ---
 
@@ -505,6 +570,10 @@ All three are gitignored (the harness + built dataset ship; per-run outputs do n
 | `--workers` | `4` | `trajectories`: sessions replayed in parallel |
 | `--run-dir` | `temp/trajectory_run/` | `trajectories`: resumable run log and results |
 | `--report-only` | off | `trajectories`: no calls; rebuild the results from the run log |
+| `--showcase-stage` | `measure` | `showcase`: `search` · `measure` · `quick` |
+| `--showcase-steps` | all | `showcase`: comma list of steps to run |
+| `--showcase-answer-tokens` | `4000` | `showcase`: answer budget per request |
+| `--model` / `--provider` | first provider with a key | `showcase`: the model under test and its provider |
 
 ---
 

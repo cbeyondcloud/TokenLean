@@ -21,7 +21,257 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-10
+
+### filelock updated to clear its security advisory — Bug fix
+`filelock` moves from 4.2.11 to 4.4.2 in the proxy, both sidecars that carry it and the document
+pipeline, and the floor in `requirements.in` is now 4.3.0, the first fixed release (low-severity
+advisory on its read-write locks). No other package version changes.
+- **OSS:** the four `requirements.txt` lockfiles; rebuild the images to get it.
+
+### Benchmark figures that did not hold up are no longer quoted — Bug fix
+Three public documents gave different agentic and blend figures, and recent runs matched none of them
+(the agentic result swings widely on 15 episodes; the cold prose figure was higher than measured).
+The README and the two benchmark guides now quote only the cache, reasoning and provider-cache results
+and say to run the benchmark for the rest. Prompt compression's saving is described as varying with traffic.
+- **OSS:** `README.md`, `examples/benchmark/README.md`, `examples/benchmark/run_ab.md`.
+
+## 2026-12-09
+
+### Compressed text gets "don't" back after another apostrophe on the line — Bug fix
+The compressor's re-join missed a spaced contraction that followed another apostrophe ("users' don ' t")
+and any contraction written with a left curly quote, so the safety check saw a negation missing and the
+message was sent uncompressed. Both are now put back, only where the original wrote that word. Also
+fixed: on a 200,000-character text full of matches the check re-scanned the original per match (3.7 s).
+- **OSS:** `src/llmlingua-sidecar/app.py`; takes effect when the sidecar image is rebuilt.
+
+### The plain-wording fallback keeps "isn't really" with any apostrophe — Bug fix
+The fallback that strips filler words ("really", "just") kept the word after a negation only when
+the apostrophe was the straight one or the right curly one, so "isn‘t really" lost "really" and
+changed the meaning. It now uses the same apostrophe set as the compressor's safety check. The
+fallback ships off.
+- **OSS:** `src/proxy/middleware/prose_compress.py`, `src/proxy/middleware/g01_compression.py`.
+
+### The compressor's load limits reach the container, and a refusal is named "busy" in the log — Bug fix
+`LLMLINGUA_CONCURRENCY` and `LLMLINGUA_MAX_WAIT_SECONDS` were read by the compressor but never passed
+to it by the compose file or the GCP deploy, so they could not be changed there. Both now are
+(defaults unchanged: 2 and 6; listed in `.env.template`). When the compressor refuses a call for
+being busy, the proxy log now says "sidecar busy" instead of the outage wording "sidecar unavailable".
+- **OSS:** `docker-compose.yml`, `scripts/gcp/gcp-deploy.sh`, `src/proxy/middleware/g01_compression.py`.
+
+### A busy compressor refuses work it cannot start in time — Bug fix
+With several long chats arriving together, compression calls queued past the 10 s the proxy waits,
+and the compressor still computed them for nobody. A call that has not started within 6 s
+(`LLMLINGUA_MAX_WAIT_SECONDS`) is now refused without being computed; its message is sent as
+written. On a 2-CPU compressor with 8 long chats together more messages were answered in time (145 and 183 of
+240, against 117 and 143), but under overload many are still not compressed.
+Rebuild the compressor to get it.
+
+### The showcase's tool-loading step is now chosen and measured on every task — Bug fix
+Its first set picked the setting on requests that never asked for four of its twelve tasks. The new set
+(48 requests) puts every task in both halves. Short tool descriptions are no longer part of the setting:
+on the new search half they lost a fact. Measured on DeepSeek v4.1 flash: 74.6% saved, no fact lost.
+- **OSS:** `examples/benchmark/` (showcase data and settings).
+
+## 2026-12-08
+
+### Compression no longer drops "don't", "can't" and other contracted negations — Bug fix
+The check that refuses a compression which loses a "not" or an "only" did not recognise contracted
+negations, so a rule could reach the model without them (110 of 410 compressions used on five long
+test chats had lost one). It now does, with straight or curly apostrophes. This **lowers** the saving:
+prompt tokens removed on those chats fall from 11.26% to 8.51%. Remembered results are recomputed once.
+
+### A long chat is compressed faster the first time it is seen — Enhancement (OSS)
+The compressor no longer reads the padding it added to each message, and a message with many "not /
+only / unless" words, whose compression was nearly always refused, is sent as written without being
+tried (one call fewer in six on long chats, for a little of the saving). Operators with a larger
+compressor can configure several calls at once (`sidecar_concurrency`, default 1). A chat already in
+progress at the upgrade resends its history slightly differently once, restarting the prompt cache.
+- **OSS:** `g01_compression.py`, `compression_cache.py` and the LLMLingua sidecar (rebuild its image).
+
+### The proxy log no longer carries provider notices from the model library — Bug fix
+On OpenRouter calls the litellm library printed "Provider List" notices between the request lines an
+operator reads (181 in one quick benchmark run). The proxy now switches them off; errors are raised
+and logged as before.
+- **OSS:** `src/proxy/main.py`.
+
+### The benchmark console is no longer flooded with provider notices — Bug fix
+On an OpenRouter model, the litellm library printed a "Provider List" notice twice per direct call,
+hundreds of lines between the progress lines. The benchmark now switches that notice off.
+- **OSS:** `examples/benchmark/run_ab.py`.
+
+## 2026-12-07
+
+### A default install no longer warns on every request about a missing override table — Bug fix
+Without the optional `tenant_configs` table, which a self-hosted install does not have, the proxy
+queried it on every request and logged a warning each time. A missing table now means "no per-tenant
+overrides": it is warned at most hourly per process and checked again only when the 60-second cache expires.
+Any other database error is still logged every time.
+
+### Prompt compression no longer leaves spaces inside amounts, dates and contractions — Bug fix
+The compressor returned "$612,400" as "$ 612, 400" and "days'" as "days '", and models copied the
+broken figures into their answers (the fact check still passed, a reader would not). The compression
+sidecar now puts back a figure or contraction only where the original wrote it without spaces, once per
+place and in order, so a list like "5, 10" or two separate numbers are never joined.
+- **OSS:** `src/llmlingua-sidecar/app.py`; takes effect when the sidecar image is rebuilt.
+
+## 2026-12-06
+
+### The benchmark README explains how to read the showcase — Enhancement (OSS)
+The benchmark README and `run_ab.md` now document `--showcase`: what each card means, that a figure
+holds for the model it was measured on, what a free model's rate limit does to the evidence, the
+answer budget for reasoning models, and the extra time of a first run.
+- **OSS:** `examples/benchmark/README.md`, `examples/benchmark/run_ab.md`.
+
+### The benchmark waits for the compression sidecar before it starts — Bug fix
+- On a fresh clone the sidecar downloads and loads its model on first start. The launchers waited for the proxy only, so the first steps ran with compression refused and showed a smaller saving (6.3% against 12.5% on one quick run).
+- Both launchers now wait for the sidecar's own health check, which answers only once its model is loaded, and stop with a clear message if it is not ready in about five minutes.
+
+### A fresh clone can run the benchmark from its README — Bug fix
+Following the benchmark README on a new clone failed at startup, because the local stack's own
+passwords were empty in `.env` and nothing the README mentions generates them. The launchers now
+write random ones into `.env` (values you already set are kept). Asking for a cost preview with
+`--dry-run-cost` now just prints the bill: it no longer builds or starts the stack first.
+
+## 2026-12-05
+
+### A summary cut off at its length limit is no longer used — Bug fix
+A conversation summary that reached its length limit part way through its notes replaced the turns
+anyway, so whatever came after the cut was lost without a word. It is now retried once with more
+room; if it is still cut off, the history is sent as it is and nothing is claimed as saved.
+Session memory also keeps what it already remembered when a new summary cannot be written,
+instead of overwriting it with an empty or "unavailable" one.
+
+### Conversation summaries keep the exact figures, dates and names — Bug fix
+When history compaction or the context budget replaced old turns with a summary, a figure stated once
+among other text could be lost: asked later for the go-live date, the model said the history did not
+contain it. Two causes. On a model that reasons by default, the summary call's thinking used the whole
+budget and the summary came back empty; summary calls now ask the provider for no reasoning (a new
+`providers[].no_reasoning_params`, set for OpenRouter in the template; never applied to the caller's
+own requests). And the summariser was asked for "3-4 compact sentences"; it now lists every number,
+amount, date, name and identifier exactly as written first, so a summary cut at its token cap loses
+filler, not figures. On the benchmark showcase, budget-aware compaction now keeps the facts on DeepSeek
+(63.6% saved, was 47.6%) and Qwen (64.0%, was losing facts).
+
+### The benchmark showcase starts every step from a clean cache — Bug fix
+Only the answer-cache step's tenant was cleared before it ran, so a re-run within an hour reused the
+conversation summaries the previous run had stored, written by the previous run's code, and measured
+those instead of the code under test. Every step's tenant is now cleared before it runs.
+
+### The benchmark showcase credits a fact given in the question's own words — Bug fix
+Asked for "the CPU use", an answer saying "a CPU use of 20" was scored as dropping the figure, because
+only the data's field name (`cpu_pct 20`) was accepted. A number fact now also counts when the answer
+writes it straight after the question's own words for that field, for the direct and proxy answers
+alike. Re-grading every saved run moved only the structured-pruning step, whose figure is now shown.
+The public A/B benchmark's fact check is unchanged.
+
+### The benchmark showcase gives each answer 4,000 tokens by default — Enhancement (OSS)
+The showcase's default answer budget rises from 1,000 to 4,000. At 1,000 two reasoning models ran out
+before some answers began, so steps lost facts they kept at 4,000. The budget is a ceiling: providers
+bill only the tokens a model writes. Runs at the new default write to new run folders, so no call
+logged at 1,000 is reused.
+- **OSS:** `examples/benchmark/showcase.py`.
+
+## 2026-12-04
+
+### The benchmark showcase takes a larger answer budget for reasoning models — Enhancement (OSS)
+`--showcase-answer-tokens` sets each request's answer budget (default 1,000). On two reasoning models the
+default ran out before some answers began, so steps lost facts they kept at 4,000. A run at another
+budget writes to its own run folder, and the report records the budget used.
+- **OSS:** `examples/benchmark/showcase.py`, `run_ab.py`.
+
+### The benchmark showcase report names the model behind every figure — Enhancement (OSS)
+Settings chosen on one model lost facts on others: on two more models, prompt compression and
+budget-aware compaction both dropped facts at the settings chosen on the first. Each step's card now
+says which model it was measured on, the page says the figures hold for that model only, and when the
+settings were chosen on a different model the report says so and points to the search stage.
+- **OSS:** `examples/benchmark/render_report.py`, `showcase.FROZEN_ON`.
+
+## 2026-12-03
+
+### The benchmark showcase no longer caps answers at 200 tokens — Bug fix
+Every showcase request carried a 200-token answer limit, which overrode the runner's 1,000. A reasoning
+model spent the whole limit thinking and answered empty, so its answers could not be checked and most
+steps showed no figure. Requests now use the runner's budget. Savings are measured on input tokens, so no
+figure moves up; more answers can now be checked.
+
+### Agent tool pruning no longer drops a tool it cannot rank — Bug fix
+When an agent sends more tools than `max_tools_per_agent`, G16 keeps the ones whose words match the
+request. It scored them against the whole prompt, so a long system prompt decided the ranking whatever
+the user asked, and when nothing matched it cut by list order. "Calculate 500 euros in US dollars" lost
+`convert_currency` at both 10 and 20 tools, and the model answered without it. Tools are now scored
+against the conversation only, and a tool is dropped only when at least the limit's worth of tools match
+the request better; ties at the cut-off are kept. G16 now prunes less, so its savings go DOWN.
+
+### The benchmark can now show each step at its best, with any provider's key, in one command — Enhancement (OSS)
+`run.ps1 --showcase --quick` / `run.sh --showcase --quick` (or `run_ab.py --workload showcase`) measures each
+proxy step on a small set of requests written for it, at the setting that saves most while keeping the facts
+a direct answer had, and ends by opening a self-contained `report.html`. Figures are best cases and are
+labelled so: never added together, and steps that only save once you configure them say what to set. Any
+`LLM_KEY_<PROVIDER>` in `.env` works; routing is off and summaries use the model under test, so no request
+goes to a model you did not choose. The data ships in the repo (`showcase/`, seeded, hash-checked): no
+download. The launchers also create their own admin key instead of stopping when a key file already exists. The
+settings are frozen from a search on separate requests; history compaction and context reuse had no
+setting that saved tokens there and are listed with the reason.
+- **OSS:** `showcase.py`, `build_showcase.py`, `render_report.py`, `pin_config.py --profile showcase`,
+  `examples/benchmark/requirements.txt`.
+
+### Tool loading now reads a tenant's own local tool registry file — Bug fix
+A `G8_tools.registry_path` that was a local path was ignored: every value that was not a `gs://` URL fell
+back to `TOOL_REGISTRY_PATH` or `config/tool-registry.yaml`, so a tenant could not be given its own registry.
+A local path is now read as written; an empty value still uses the default file.
+
+### History compaction no longer replaces old turns with an empty summary — Bug fix
+On a model that reasons before answering, the thinking counts against the summary's output limit, so the
+summary of older turns could come back empty. History compaction (G10) then replaced those turns with
+nothing, and the model answered as if they had never been said; budget compaction (G26) re-paid for the
+summary on every request. An empty summary is now retried once with more room
+(`summary_retry_max_tokens`, 2048), and if there is still none the history is sent as it was.
+
+### Duplicate-message removal now collapses every run of repeats, not only one at the end — Bug fix
+When a user re-sent nearly the same message several times in a row, only a run at the very end of the
+chat was reduced to its last copy. A run followed by the assistant's reply, a system message or any
+non-text message kept every copy, so the step removed almost nothing from real chats. Every run now keeps
+only its last copy. This is on by default, so default installs now send fewer tokens on such chats.
+
+## 2026-12-02
+
+### The public benchmark now measures savings per step, and blended, on one running proxy — Enhancement (OSS)
+`run_ab.py --workload steps` (launcher flags `--steps`, `--quick`, `--calibrate`) replays the recorded agent
+sessions once direct to the provider and once per arm. Each arm is a tenant of the same proxy: a control with
+every step off (its billed tokens must equal the direct arm's), one tenant per step, the default install, and
+the recommended settings, chosen on calibration sets disjoint from the published one. Every step G00-G32 is
+listed, with its figure or the reason it has none; quality is held / not held / inconclusive per scenario, and
+a not-held scenario counts no saving in the blend. Each stage runs in a folder named by its manifest, so a free
+run is never resumed into a paid one. No figures are published yet. Calibration passed no candidate
+setting (history compaction at 25% and 50%, user-message compression for agents), so the recommended
+settings are frozen as the default install.
+- **OSS:** the harness, `step_arms.py`, `step_workload.py`, `pin_config.py --profile steps`, and the
+  tool-agent calibration sets (`build_trajectory_dataset.py --step-calibration`).
+
+### A prompt over the model's window now returns the provider's 400, not a 502 — Bug fix
+When the provider refused a request as the caller's own fault, most often a prompt longer than the
+model's window (now common, because long chats are sent whole), the proxy answered `502 Bad Gateway`
+with a generic message, so callers and their retry logic treated it as an outage. It now answers `400`
+with the provider's own explanation and the code `context_length_exceeded` (`content_policy_violation`
+for a content-policy refusal), in each protocol's own error shape. Other provider refusals, which can
+be the operator's fault (a disabled API, a low balance), server errors, an unknown model, and
+authentication and rate limits keep their statuses. A streamed request still answers 200 and ends with
+an error frame, because the status has already been sent.
+
 ## 2026-12-01
+
+### Long chats are no longer compressed from scratch on every turn — Enhancement (OSS + Enterprise)
+Prompt compression makes one call per earlier assistant message and remembered nothing. Results are
+now reused per tenant for an hour, renewed while used; none are stored when PII was left in the text,
+for system messages or with `x_no_cache`. While the compressor answers, the model gets the same text
+and savings do not change.
+On five local long chats (about 245 messages compressed each, one request at a time, compressor
+only): 158-176 s the first time, 0.1-0.2 s repeated, 0.6-0.7 s with one new turn. A first request is
+no faster; `max_compressed_messages` (ships 0, no limit) bounds it and saves fewer tokens (at 100,
+66 s instead of 167 s on one chat; 4.4% of the prompt removed instead of 10.7% across the five).
+- **OSS:** result reuse, the limit and a metric.
+- **[Enterprise]:** a portal switch and the limit as a tenant setting — <https://tokenlean.cbeyond.cloud/>
 
 ### Tools to test a history-compaction share before raising it — Enhancement (OSS)
 The benchmark can now build sample sets kept apart from the published ones, have the direct model

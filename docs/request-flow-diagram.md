@@ -123,7 +123,7 @@ The authoritative ordering lives in `src/proxy/middleware/pipeline.py` (`Optimis
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
                         │
                         │  HTTP 200 OK (or 202 if batch deferred, 429 if rate limited,
-                        │               401 if auth failed, 502 if provider error)
+                        │               401 if auth failed, 400 if the provider refused the prompt (over its window, content policy), 502 if provider error)
                         ▼
 ┌──────────────────────────────────────────────────────────────────────────────────────────────────┐
 │                              DEVELOPER APPLICATION                                               │
@@ -364,7 +364,7 @@ Developer application sends `POST /v1/chat/completions` with `Authorization: Bea
 **LLM Provider Key Resolution + Call** (`auth/api_key_manager.py`, `main.py`)
 - Map `ctx.routed_model` → provider, fetch provider key (Secret Manager / `LLM_KEY_{PROVIDER}` env in dev)
 - `litellm.acompletion(model=ctx.routed_model, messages=ctx.messages, api_key=..., **filtered_params)`
-- Filtered params strip `_`/`x_`-prefixed internals; reasoning params and `service_tier` (Flex) are stripped for providers that don't support them (via the adapter); AuthenticationError → 401, RateLimitError → 429, other → 502
+- Filtered params strip `_`/`x_`-prefixed internals; reasoning params and `service_tier` (Flex) are stripped for providers that don't support them (via the adapter); AuthenticationError → 401, RateLimitError → 429, a prompt over the model's window or a content-policy refusal (a BadRequestError) → 400 with the provider's own explanation, other → 502
 
 ### 7. Response Pipeline (`middleware/pipeline.py`)
 

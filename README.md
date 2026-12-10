@@ -60,7 +60,7 @@ The **54.1%** headline is our internal quality-gated ablation (temperature-0, 12
 > to trust for your own planning.
 
 
-**Per-workload is the primary result** — each number is independently reproducible on your own key (calibrated OpenAI, temperature-0; carries the same run-to-run variance as the headline):
+**Per-workload is the primary result** — each one is reproducible on your own key (calibrated OpenAI, temperature-0; same run-to-run variance as the headline). Figures are quoted only where recent runs agreed with them:
 
 > **What "temperature-0" covers.** The headline and every per-workload figure above are
 > measured on OpenAI, where the caller's `temperature: 0` is sent through unchanged. It does
@@ -74,8 +74,8 @@ The **54.1%** headline is our internal quality-gated ablation (temperature-0, 12
 | Workload | Public A/B (this harness) | Reproduce with |
 |---|---|---|
 | **cache** (warm-repeat traffic) | **~90%** | `--workload cache` |
-| **agentic** (multi-turn tool loop) | **~12%** (run-variable 7–22% over 7 runs) | `--workload agentic` |
-| **prose** (stateless first-ask) | **~8%** | `--workload standard` (cold) |
+| **agentic** (multi-turn tool loop) | not quoted: swings too much between runs to state | `--workload agentic` |
+| **prose** (stateless first-ask) | not quoted: depends on how bulky your prompts are | `--workload standard` (cold) |
 | **reasoning** | **~0%** | `--workload standard` (cold) |
 
 ```bash
@@ -83,7 +83,7 @@ The **54.1%** headline is our internal quality-gated ablation (temperature-0, 12
 ./examples/benchmark/run.sh --ab --providers all    # 10-provider sweep
 ```
 
-`--workload full` also prints a **disclosed illustrative-mix blend** (~32% at the default balanced weights, tracking the agentic lever's spread; `--weights` tunable) — a weighted average of the reproducible parts, echoed with its weight vector into `ab_results.json`. It is **not** a second headline, and it lands **below 54.1% by construction — which is the honest point**: (a) the largest agentic lever (G14/G15 tool-output projection) **structurally cannot fire in a live single-loop A/B** — only tool-catalogue pruning (G08/G16) is live-reproducible here, so agentic reads ~12% vs the internal 46%; **this figure was corrected downward on 2026-09-06** — the harness had been pinning G16's system-prompt cap to 800 tokens against a shipped default of 4096, and every BFCL episode carries a ~1,046-token system prompt, so a lever no default install applies was worth roughly half the number and also damped its variance; it now runs the shipped config; and (b) the recognized public prose items are **small and stateless** (~2–4%), where the internal 38% prose figure comes from production-scale documents — so a disclosed **production-shaped `ops` profile** (verbose DevOps payloads, flagged in [`DATA_LICENSES.md`](examples/benchmark/DATA_LICENSES.md) as *not* a recognized benchmark) is included to exercise the structured-pruning levers (G19/G22) that only fire on bulky first-asks, lifting the prose lever to ~8%. A skeptic reproduces each *part*, sees exactly why the blend differs from the headline, and trusts both numbers more — nothing is tuned to land on a target. Already on a managed proxy? Preview savings against your **live** deployment — see [`docs/client-onboarding.md`](docs/client-onboarding.md).
+`--workload full` also prints a **disclosed illustrative-mix blend** (`--weights` tunable): a weighted average of the parts above, echoed with its weight vector into `ab_results.json`. No blend figure is quoted here, because it moves with the agentic and prose results. It is **not** a second headline and is expected to land **below 54.1%**: the largest agentic lever (G14/G15 tool-output projection) **cannot fire in a live single-loop A/B**, and the recognized public prose items are small and stateless, so a disclosed **production-shaped `ops` profile** (verbose DevOps payloads, flagged in [`DATA_LICENSES.md`](examples/benchmark/DATA_LICENSES.md) as *not* a recognized benchmark) is included beside them. Already on a managed proxy? Preview savings against your **live** deployment — see [`docs/client-onboarding.md`](docs/client-onboarding.md).
 
 **Why teams use it:**
 - 🪄 **Drop-in** — change one line (`base_url`), not your prompts or your SDK. Works from the **OpenAI SDK** (`/v1/chat/completions`), the **OpenAI Responses API / Codex CLI** (`/v1/responses`), the **Anthropic SDK / Claude Code** (`/v1/messages`), and the **Gemini SDK** (`generateContent`) — the proxy translates each natively while applying every optimisation
@@ -469,7 +469,7 @@ tests/                      # Unit and integration tests (pytest)
 
 | Group | Technique | Savings | Key Implementation |
 |-------|-----------|---------|-------------------|
-| **G1** | Prompt Compression | 20-50% | LLMLingua-2 sidecar with layered composition (base→role→task→dynamic). **Cacheable-prefix guard** (`preserve_cacheable_prefix`, off by default): span-scoped and cost-gated — compresses the span your provider caches *down to* its minimum rather than below it, keeps the never-cached remainder fully compressed, and holds tokens back only when the provider's published cache rates and observed reuse make that cheaper; shared with G8/G19. Opt-in **deterministic regex fallback** (`deterministic_fallback`) keeps compressing when the sidecar is down — zero-LLM, zero-latency, code preserved byte-for-byte |
+| **G1** | Prompt Compression | Varies with traffic | LLMLingua-2 sidecar with layered composition (base→role→task→dynamic). **Compression results are reused** (`result_cache`, on by default, per tenant), so a chat that resends its history compresses only what is new; while the compressor answers, the model gets the same text either way. **Cacheable-prefix guard** (`preserve_cacheable_prefix`, off by default): span-scoped and cost-gated — compresses the span your provider caches *down to* its minimum rather than below it, keeps the never-cached remainder fully compressed, and holds tokens back only when the provider's published cache rates and observed reuse make that cheaper; shared with G8/G19. Opt-in **deterministic regex fallback** (`deterministic_fallback`) keeps compressing when the sidecar is down — zero-LLM, zero-latency, code preserved byte-for-byte |
 | **G2** | Template Registry | none (registry + budget reporting) | Versioned templates with PR-diff token checks, deprecation metadata and a budget WARNING when a request exceeds a template's `total_input_max`. Read-only: it never edits the request (its opt-in system-prompt truncation was removed 2026-09-08 because it changed answers; runtime budget compaction is G26) |
 | **G3** | Knowledge Strategy | 15-40% | RAG with OOD detection, an operator-invoked fine-tuning job with break-even detection (trained models are not yet routed to; the OpenAI path is closed to organizations that had not fine-tuned before 2026-05-07 and ends for everyone on 2027-01-06, so Vertex AI is the path that remains). Opt-in **PII/PHI redaction at ingest** (`INGEST_PII_MODE`) so the vector store never holds raw personal data; **freshness metadata** (`ingested_at`/`source_date`) with a `max_age_days` stale-context filter |
 | **G4** | Rules-Based Bypass | 100% | PostgreSQL cache with exact/fuzzy matching (pg_trgm) |

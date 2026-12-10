@@ -486,8 +486,11 @@ def test_workload_full_wiring():
     choices = re.search(r'choices=\[([^\]]*)\],\s*\n\s*default="standard"', src)
     assert choices, "the --workload choices list moved; this guard needs updating"
     offered = set(re.findall(r'"([^"]+)"', choices.group(1)))
-    # `trajectories` (recorded agent sessions) is its own workload and is NOT part of `full`.
-    assert offered == {"standard", "cache", "agentic", "provider-cache", "full", "trajectories"}
+    # `trajectories` (recorded agent sessions) is its own workload and is NOT part of `full`;
+    # nor is `steps` (the same sessions per proxy step, step_workload.py), nor `showcase` (each
+    # step on traffic built for it, showcase.py).
+    assert offered == {"standard", "cache", "agentic", "provider-cache", "full", "trajectories",
+                       "steps", "showcase"}
     assert 'args.workload == "full"' in src and "render_blend(" in src
     assert "ILLUSTRATIVE" in src and "--weights" in src
 
@@ -1766,3 +1769,21 @@ def test_launchers_keep_the_commercial_stack():
     # Windows PowerShell strips the inner quotes of a --format template on the way to docker.
     assert "{{json .Config.Labels}}" in ps and "-f '{{index" not in ps
 
+
+
+def test_the_direct_arm_silences_litellm_notices(monkeypatch):
+    """#244: litellm printed "Provider List" twice per OpenRouter call, between the
+    progress lines."""
+    import litellm
+
+    seen = []
+
+    def completion(**kwargs):
+        seen.append(litellm.suppress_debug_info)
+        return {"usage": {"prompt_tokens": 1, "completion_tokens": 1},
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+
+    monkeypatch.setattr(litellm, "suppress_debug_info", False)
+    monkeypatch.setattr(litellm, "completion", completion)
+    run_ab.call_direct("openrouter/x/y", [{"role": "user", "content": "hi"}], 100)
+    assert seen == [True]

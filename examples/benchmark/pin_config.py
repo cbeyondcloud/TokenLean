@@ -63,13 +63,25 @@ PROFILES = {
     "no-compression": {"G1_compression": False},
     **{f"history-{n}": {"G10_memory": {"compact_pct": n}} for n in (25, 50, 75, 100)},
 }
+# `run_ab.py --workload steps`: the base config stays the default install, and every arm of
+# the per-step benchmark is a tenant with its own `tenants.<id>.groups` overlay
+# (examples/benchmark/step_arms.py), so one running proxy serves every arm.
+STEPS_PROFILE = "steps"
+# `run_ab.py --workload showcase`: one tenant per step and setting (showcase.py), each with
+# every optimisation off except that step. Needs the model under test (--model), because the
+# summaries some steps write must use it and it must be in its provider's catalog.
+SHOWCASE_PROFILE = "showcase"
+SHOWCASE_REGISTRY = REPO / "config" / "benchmark-showcase-tool-registry.yaml"
 
 
 def build(template: dict, operator: dict | None, providers: str = "openai",
-          profile: str = "") -> tuple[dict, list[str]]:
+          profile: str = "", model: str = "") -> tuple[dict, list[str]]:
     """Return (pinned_config, notes). Pure - no I/O - so it can be unit-tested directly."""
-    if profile and profile not in PROFILES:
-        raise ValueError(f"unknown profile {profile!r}; known: {', '.join(PROFILES)}")
+    if profile and profile not in PROFILES and profile not in (STEPS_PROFILE, SHOWCASE_PROFILE):
+        raise ValueError(f"unknown profile {profile!r}; known: "
+                         f"{', '.join([*PROFILES, STEPS_PROFILE, SHOWCASE_PROFILE])}")
+    if profile == SHOWCASE_PROFILE and not model:
+        raise ValueError("profile showcase needs --model (the model under test)")
     c = template
     notes: list[str] = []
     groups = c.setdefault('groups', {})
@@ -120,7 +132,13 @@ def build(template: dict, operator: dict | None, providers: str = "openai",
     # guaranteed present in prices.json), so drop the template's per-provider ladders - their
     # declared models aren't necessarily priced in the benchmark's prices.json and would crash
     # arm-B pricing on an escalation. Production keeps tiers_by_provider; the harness doesn't.
-    _block('G6_routing').pop('tiers_by_provider', None)
+    # The per-step profile keeps them: its defaults arm must route as a default install does,
+    # and without the per-provider ladders a request for a model outside the flat OpenAI tiers
+    # (any gateway model) is rerouted to an OpenAI model, which a default install never does
+    # (G06's never-cross-provider guarantee). Found 2026-12-03: the final run's defaults arm
+    # sent 99 requests to gpt-4o-mini instead of the model under test.
+    if profile not in (STEPS_PROFILE, SHOWCASE_PROFILE):
+        _block('G6_routing').pop('tiers_by_provider', None)
     if action == 'disable':
         _block('G6_routing')['enabled'] = False
         notes.append(f"G06 routing: DISABLED for mixed providers '{providers}' (pass-through - no misroute)")
@@ -153,6 +171,25 @@ def build(template: dict, operator: dict | None, providers: str = "openai",
             carried.append(f"{key}={op_g18[key]!r}")
     if carried:
         notes.append("observability kept from your config: " + ", ".join(carried))
+    if profile == STEPS_PROFILE:
+        import step_arms
+        # The adaptive-bypass rules file is learned local state (untracked); a rule in it
+        # would skip a step for some requests in the default arm. Point at a file that does
+        # not exist, which the step reads as "no rules". Not a tuning knob.
+        _block('G24_adaptive_bypass')['rules_file'] = 'config/benchmark-no-adaptive-bypass-rules.yaml'
+        assert groups['G24_adaptive_bypass']['rules_file'] == step_arms.NO_BYPASS_RULES_FILE
+        c['tenants'] = step_arms.tenants_block()
+        notes.append(f"profile steps: {len(c['tenants'])} arm tenants written under tenants:; "
+                     "the base config is the benchmark's default install")
+        notes.append("profile steps: adaptive-bypass rules file pointed away from local state")
+    if profile == SHOWCASE_PROFILE:
+        import showcase
+        _block('G24_adaptive_bypass')['rules_file'] = 'config/benchmark-no-adaptive-bypass-rules.yaml'
+        c['tenants'] = showcase.tenants_block(model)
+        notes.append(f"profile showcase: {len(c['tenants'])} step tenants written for model {model}")
+        added = add_to_catalog(c, model)
+        if added:
+            notes.append(f"profile showcase: {model} added to provider {added}'s model catalog")
     for group, change in PROFILES.get(profile, {}).items():
         values = change if isinstance(change, dict) else {"enabled": change}
         _block(group).update(values)
@@ -163,6 +200,25 @@ def build(template: dict, operator: dict | None, providers: str = "openai",
     return c, notes
 
 
+def add_to_catalog(config: dict, model: str) -> str:
+    """Add ``model`` to its provider's catalog when no catalog entry covers it (a model the
+    catalog does not know is downgraded to the default model). Returns the provider name, or
+    "" when nothing was added."""
+    import showcase
+    provs = config.get("providers") or []
+    choice = showcase.pick_model({}, model)
+    name = choice.get("provider", "")
+    for p in provs:
+        if not isinstance(p, dict) or p.get("name") != name:
+            continue
+        models = p.setdefault("models", []) or []
+        if any(model.startswith(str(m).rstrip("*")) for m in models):
+            return ""
+        p["models"] = [model] + list(models)
+        return name
+    return ""
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--template", default=str(TEMPLATE))
@@ -171,8 +227,10 @@ def main() -> int:
                          "carry-over. Omit on a first run with no config.")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--providers", default=os.environ.get("AB_PROVIDERS", "openai"))
-    ap.add_argument("--profile", default="", choices=["", *PROFILES],
-                    help="an opt-in or control arm for --workload trajectories (see PROFILES)")
+    ap.add_argument("--model", default="", help="the model under test (profile showcase)")
+    ap.add_argument("--profile", default="", choices=["", *PROFILES, STEPS_PROFILE, SHOWCASE_PROFILE],
+                    help="an opt-in or control arm for --workload trajectories (see PROFILES), "
+                         "or 'steps' for every arm of --workload steps")
     args = ap.parse_args()
 
     template = yaml.safe_load(Path(args.template).read_text(encoding="utf-8")) or {}
@@ -183,7 +241,12 @@ def main() -> int:
         except yaml.YAMLError as exc:
             print(f"  note: could not read {args.operator_config} ({exc}); observability "
                   "follows the template")
-    pinned, notes = build(template, operator, args.providers, args.profile)
+    pinned, notes = build(template, operator, args.providers, args.profile, args.model)
+    if args.profile == SHOWCASE_PROFILE:
+        # The G08 showcase registry, at the path its tenant names (the proxy reads config/).
+        SHOWCASE_REGISTRY.write_text((HERE / "showcase" / "tool-registry.yaml").read_text(
+            encoding="utf-8"), encoding="utf-8")
+        notes.append(f"profile showcase: tool registry written to {SHOWCASE_REGISTRY.name}")
     with open(args.out, "w", encoding="utf-8") as fh:
         yaml.safe_dump(pinned, fh, sort_keys=False)
     for n in notes:

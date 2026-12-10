@@ -79,6 +79,21 @@ class _NoSecretManager:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_compression_cache(monkeypatch):
+    """G01 remembers sidecar results in Redis. A test must neither read what an earlier
+    test (or a developer's local Redis) stored nor write to it, so every lookup misses
+    here; the cache's own tests install a fake Redis over this."""
+    try:
+        from middleware import compression_cache
+    except ImportError:
+        return
+    from unittest.mock import AsyncMock
+    miss = AsyncMock()
+    miss.get = AsyncMock(return_value=None)
+    monkeypatch.setattr(compression_cache, "_redis", lambda: miss)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_secret_manager(monkeypatch):
     try:
         from google.cloud import secretmanager
@@ -87,6 +102,33 @@ def _no_real_secret_manager(monkeypatch):
     for name in ("SecretManagerServiceClient", "SecretManagerServiceAsyncClient"):
         if hasattr(secretmanager, name):
             monkeypatch.setattr(secretmanager, name, _NoSecretManager)
+
+
+# ─── No real Cloud Storage, no cloud settings ────────────────────────────────
+# Importing the pitch harness loads the developer's .env into os.environ, so in a run that
+# includes it a later test saw a real project id and made a real bucket. Tests start without
+# those settings, and the storage client refuses; a test that needs either provides its own.
+_CLOUD_SETTINGS = ("GCP_PROJECT_ID", "GOOGLE_CLOUD_PROJECT", "CONFIG_GCS_BUCKET",
+                   "CONFIG_GCS_BLOB", "PROXY_KEYS_SECRET_NAME", "QDRANT_SNAPSHOT_BUCKET")
+
+
+class _NoCloudStorage:
+    is_test_stand_in = True
+
+    def __init__(self, *args, **kwargs):
+        raise RuntimeError("tests must not call the real Cloud Storage: patch the client, "
+                           "or the function that uses it")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cloud(monkeypatch):
+    for name in [n for n in os.environ if n in _CLOUD_SETTINGS or n.startswith("LLM_KEY_")]:
+        monkeypatch.delenv(name)
+    try:
+        from google.cloud import storage
+    except ImportError:
+        return
+    monkeypatch.setattr(storage, "Client", _NoCloudStorage)
 
 
 # ─── Minimal config fixture ───────────────────────────────────────────────────

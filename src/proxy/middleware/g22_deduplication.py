@@ -131,13 +131,13 @@ class G22Deduplication:
             if not isinstance(content, str):
                 # Multimodal list content — skip dedup for this message
                 if pending_group:
-                    deduped.extend(pending_group)
+                    deduped.append(pending_group[-1])
                     pending_group = []
                 deduped.append(msg)
                 continue
             if role not in _SUMMARISED_ROLES or not content:
                 if pending_group:
-                    deduped.extend(pending_group)
+                    deduped.append(pending_group[-1])
                     pending_group = []
                 deduped.append(msg)
                 continue
@@ -148,7 +148,7 @@ class G22Deduplication:
 
             last = pending_group[-1]
             if last.get("role") != role:
-                deduped.extend(pending_group)
+                deduped.append(pending_group[-1])
                 pending_group = [msg]
                 continue
 

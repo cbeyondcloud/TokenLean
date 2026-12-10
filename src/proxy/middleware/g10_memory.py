@@ -30,6 +30,8 @@ from middleware.history_utils import (
     history_window_plan as _history_window_plan,
     safe_window_split as _safe_window_split,
     summarise_turns as _summarise,
+    DEFAULT_SUMMARY_RETRY_MAX_TOKENS,
+    SUMMARY_UNAVAILABLE,
     window_unread_indices as _window_unread_indices,
 )
 from savings.calculator import count_messages_tokens
@@ -562,7 +564,16 @@ async def _apply_sliding_window(
     # turns whatever was replaced, so on a long history the summary described a few percent
     # of what it stood for.)
     read = old_turns[unread:]
-    summary = await _summarise(read, summary_model, ctx, max_turns=len(read))
+    retry = ((ctx.config or {}).get("groups", {}).get("G10_memory", {}) or {}).get(
+        "summary_retry_max_tokens", DEFAULT_SUMMARY_RETRY_MAX_TOKENS)
+    summary = await _summarise(read, summary_model, ctx, max_turns=len(read),
+                               empty_retry_max_tokens=int(retry or 0))
+    if not summary.strip() or summary.strip() == SUMMARY_UNAVAILABLE:
+        # Replacing turns with an empty summary deletes them: keep the history and save
+        # nothing rather than answer from a conversation the model can no longer see.
+        logger.warning("[%s] G10: no summary of %d old turns (%r); history kept as sent",
+                       ctx.request_id, len(old_turns), summary[:40])
+        return
     summary_msg = {
         "role": "system",
         "content": f"[Conversation summary — earlier turns]\n{summary}",
@@ -640,6 +651,9 @@ async def _apply_session_state(
 
     history = context + turns
     summary = await _summarise(history, summary_model, ctx) if history else ""
+    if not summary.strip() or summary.strip() == SUMMARY_UNAVAILABLE:
+        # No usable notes this time: what the session already remembered stays (#241).
+        summary = stored_summary
     await redis.set(
         key,
         json.dumps({"summary": summary, "turn_count": len(turns)}),
