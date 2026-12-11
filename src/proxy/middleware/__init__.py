@@ -66,6 +66,8 @@ class RequestContext:
     # allowlist. G00 rate-limits on this; user_id stays the attribution id. "" = not stamped
     # (a context built outside the pipeline), and G00 then falls back to user_id.
     key_principal: str = ""
+    # The user the proxy key is bound to, "" for none: whose per-person spend cap applies.
+    key_user: str = ""
     # True when the key carries the `gateway` flag (auth.api_key_manager.is_gateway_key).
     is_gateway_key: bool = False
     # The trusted team: the team the key is bound to, else a gateway key's X-Team header, else

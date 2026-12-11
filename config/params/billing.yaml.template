@@ -41,3 +41,4 @@ billing:
         X-Agentic-Parent-Agent: parent_agent
         X-Agentic-Tier: tier
         X-Agentic-Policy-Version: policy_version
+        X-Agentic-Tool: tool        # the client tool the request came from

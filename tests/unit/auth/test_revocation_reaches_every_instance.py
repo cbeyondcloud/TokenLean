@@ -28,6 +28,7 @@ HASH = hashlib.sha256(KEY.encode()).hexdigest()
 ACTIVE = {HASH: {"tenant_id": "acme"}}
 REVOKED = {"another-key-hash": {"tenant_id": "beta"}}
 SUSPENDED = {HASH: {"tenant_id": "acme", "suspended": True}}
+KEY_SUSPENDED = {HASH: {"tenant_id": "acme", "key_suspended": True}}
 
 
 class _Clock:
@@ -124,7 +125,8 @@ def _refused():
     return not valid or akm.is_suspended(meta)
 
 
-@pytest.mark.parametrize("change", [REVOKED, SUSPENDED], ids=["revoked", "suspended"])
+@pytest.mark.parametrize("change", [REVOKED, SUSPENDED, KEY_SUSPENDED],
+                         ids=["revoked", "suspended", "key suspended"])
 def test_a_change_to_the_key_file_applies_here_within_a_second(clock, key_file, change):
     assert akm.validate_proxy_key(KEY)[0] is True
     _write(key_file, change)                      # another instance or worker writes the file
@@ -145,7 +147,8 @@ def test_an_unchanged_key_file_is_not_read_again(clock, key_file, monkeypatch):
     assert len(loads) == 1
 
 
-@pytest.mark.parametrize("change", [REVOKED, SUSPENDED], ids=["revoked", "suspended"])
+@pytest.mark.parametrize("change", [REVOKED, SUSPENDED, KEY_SUSPENDED],
+                         ids=["revoked", "suspended", "key suspended"])
 def test_a_new_secret_version_applies_here_within_five_seconds(clock, secret_manager, change):
     assert akm.validate_proxy_key(KEY)[0] is True
     secret_manager.add(change)                    # scripts/issue-key.sh, or another instance

@@ -9,6 +9,7 @@ Every change is an audit_events row; with no audit log wired, changes are refuse
 """
 import hashlib
 import json
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -74,6 +75,8 @@ async def _create(body, key=ROOT):
 @pytest.mark.parametrize("method,path", [
     ("POST", "/admin/keys"), ("GET", "/admin/keys"),
     ("DELETE", "/admin/keys/0123456789abcdef"), ("POST", "/admin/keys/0123456789abcdef/rotate"),
+    ("POST", "/admin/keys/0123456789abcdef/suspend"),
+    ("POST", "/admin/keys/0123456789abcdef/resume"),
 ])
 async def test_only_admin_keys_may_call_it(env, method, path):
     store, audit, _ = env
@@ -212,8 +215,8 @@ async def test_a_malformed_key_id_is_not_found(env, bad):
 
 async def test_rotate_issues_a_new_key_once_with_the_same_binding(env):
     store, audit, _ = env
-    old = (await _create({"tenant_id": "acme", "team": "payments",
-                          "user": "alice@acme.test"})).json()
+    old = (await _create({"tenant_id": "acme", "team": "payments", "tier": "enterprise",
+                          "user": "alice@acme.test"})).json()   # SRE's own tier (TL-179)
     r = await _call("POST", f"/admin/keys/{old['key_id']}/rotate", key=SRE)
     assert r.status_code == 200, r.text
     assert r.headers["cache-control"] == "no-store"
@@ -235,6 +238,195 @@ async def test_a_team_admin_cannot_rotate_another_team_s_key(env):
     r = await _call("POST", f"/admin/keys/{other['key_id']}/rotate", key=SRE)
     assert r.status_code == 404
     assert akm.validate_proxy_key(other["key"])[0] is True
+
+
+@pytest.mark.parametrize("flag", ["admin", "gateway"])
+async def test_a_team_admin_cannot_rotate_a_trusted_key_of_its_team(env, flag):
+    """It may not issue one (create), so it may not take one by rotating it (TL-179)."""
+    store, _audit, _cfg = env
+    target = (await _create({"tenant_id": "acme", "team": "payments", flag: True})).json()
+    before = _stored(store)
+    r = await _call("POST", f"/admin/keys/{target['key_id']}/rotate", key=SRE)
+    assert r.status_code == 403 and "admin or gateway" in r.json()["detail"], r.text
+    assert _stored(store) == before
+
+
+@pytest.mark.parametrize("body", [
+    {"tier": "enterprise"},                       # SRE_FREE is a free-tier team admin
+    {"user": "vip"},                              # listed in rate_limit.per_user
+])
+async def test_a_team_admin_cannot_rotate_a_key_it_could_not_create(env, body):
+    store, _audit, cfg = env
+    cfg["rate_limit"] = {"per_user": {"vip": {"requests_per_minute": 1000}}}
+    target = (await _create({"tenant_id": "acme", "team": "search", **body})).json()
+    before = _stored(store)
+    r = await _call("POST", f"/admin/keys/{target['key_id']}/rotate", key=SRE_FREE)
+    assert r.status_code == 403, r.text
+    assert _stored(store) == before
+
+
+async def test_an_unbound_admin_rotation_names_its_caller(env, monkeypatch):
+    """So the store write checks the caller's key is still live, not just a cached copy."""
+    seen = {}
+    real = akm.rotate_key
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(akm, "rotate_key", spy)
+    target = (await _create({"tenant_id": "acme"})).json()
+    r = await _call("POST", f"/admin/keys/{target['key_id']}/rotate")
+    assert r.status_code == 200, r.text
+    assert seen["caller"] == akm.RotationCaller(hashlib.sha256(ROOT.encode()).hexdigest())
+
+
+async def test_a_team_admin_still_rotates_its_own_key(env):
+    sre_id = akm.key_id(hashlib.sha256(SRE.encode()).hexdigest())
+    r = await _call("POST", f"/admin/keys/{sre_id}/rotate", key=SRE)
+    assert r.status_code == 200, r.text
+    assert (r.json()["admin"], r.json()["team"]) == (True, "payments")
+
+
+async def test_an_unbound_admin_still_rotates_a_team_s_trusted_key(env):
+    target = (await _create({"tenant_id": "acme", "team": "payments", "gateway": True})).json()
+    r = await _call("POST", f"/admin/keys/{target['key_id']}/rotate")
+    assert r.status_code == 200 and r.json()["gateway"] is True, r.text
+
+
+# ── suspend and resume ──────────────────────────────────────────────────────
+
+async def _suspend(kid, key=ROOT):
+    return await _call("POST", f"/admin/keys/{kid}/suspend", key)
+
+
+async def _resume(kid, key=ROOT):
+    return await _call("POST", f"/admin/keys/{kid}/resume", key)
+
+
+async def test_a_suspended_key_is_refused_until_it_is_resumed_and_both_are_audited(env):
+    _store, audit, _ = env
+    created = (await _create({"tenant_id": "acme", "user": "alice@acme.test"})).json()
+    other = (await _create({"tenant_id": "acme"})).json()
+    assert (await _call("GET", "/v1/models", created["key"])).status_code == 200
+
+    r = await _suspend(created["key_id"])
+    assert r.status_code == 200, r.text
+    assert (r.json()["suspended"], r.json()["key_suspended"]) == (True, True)
+    assert "key" not in r.json()
+    refused = await _call("GET", "/v1/models", created["key"])
+    assert refused.status_code == 403 and "suspended" in refused.text
+    assert (await _call("GET", "/v1/models", other["key"])).status_code == 200
+    row = audit.rows[-1]
+    assert (row["action"], row["tenant_id"]) == ("proxy_key.suspended", "acme")
+    assert row["details"]["key_id"] == created["key_id"]
+    assert created["key"] not in json.dumps(row)
+
+    r = await _resume(created["key_id"])
+    assert r.status_code == 200, r.text
+    assert (r.json()["suspended"], r.json()["key_suspended"]) == (False, False)
+    assert (await _call("GET", "/v1/models", created["key"])).status_code == 200
+    assert audit.rows[-1]["action"] == "proxy_key.resumed"
+
+
+async def test_suspending_or_resuming_twice_is_not_an_error(env):
+    created = (await _create({"tenant_id": "acme"})).json()
+    for call, state in ((_suspend, True), (_suspend, True), (_resume, False),
+                        (_resume, False)):
+        r = await call(created["key_id"])
+        assert r.status_code == 200 and r.json()["key_suspended"] is state, r.text
+
+
+async def test_a_team_admin_suspends_only_its_team_s_keys(env):
+    mine = (await _create({"tenant_id": "acme", "team": "payments"})).json()
+    other = (await _create({"tenant_id": "acme", "team": "search"})).json()
+    assert (await _suspend(other["key_id"], SRE)).status_code == 404
+    assert (await _resume(other["key_id"], SRE)).status_code == 404
+    assert (await _suspend(mine["key_id"], SRE)).status_code == 200
+    assert (await _resume(mine["key_id"], SRE)).status_code == 200
+
+
+async def test_a_team_admin_cannot_lift_an_unbound_admin_s_suspension(env):
+    _store, audit, _ = env
+    mine = (await _create({"tenant_id": "acme", "team": "payments"})).json()
+    assert (await _suspend(mine["key_id"])).status_code == 200
+    rows = len(audit.rows)
+    r = await _resume(mine["key_id"], SRE)
+    assert r.status_code == 403 and "unbound admin" in r.json()["detail"]
+    assert akm.is_suspended(akm.validate_proxy_key(mine["key"])[2])
+    assert len(audit.rows) == rows
+
+
+async def test_an_admin_key_cannot_suspend_itself(env):
+    own = hashlib.sha256(ROOT.encode()).hexdigest()
+    for named in (own[:16], own):
+        r = await _suspend(named)
+        assert r.status_code == 403, r.text
+    assert (await _call("GET", "/admin/keys")).status_code == 200
+
+
+@pytest.mark.parametrize("verb", ["suspend", "resume"])
+async def test_an_unknown_key_cannot_be_suspended_or_resumed(env, verb):
+    for bad in ("0123", "0123456789abcdef"):
+        assert (await _call("POST", f"/admin/keys/{bad}/{verb}")).status_code == 404
+
+
+async def test_a_suspension_needs_the_audit_log(env, monkeypatch):
+    created = (await _create({"tenant_id": "acme"})).json()
+    monkeypatch.setattr(main, "_audit_logger", None)
+    assert (await _suspend(created["key_id"])).status_code == 503
+    assert not akm.is_suspended(akm.validate_proxy_key(created["key"])[2])
+
+
+# ── expiry ──────────────────────────────────────────────────────────────────
+
+async def test_an_expiring_key_serves_until_it_expires(env, monkeypatch):
+    r = await _create({"tenant_id": "acme", "expires_at": "2099-01-01T00:00:00Z"})
+    assert r.status_code == 201, r.text
+    created = r.json()
+    assert created["expires_at"] == "2099-01-01T00:00:00+00:00"
+    assert (await _call("GET", "/v1/models", created["key"])).status_code == 200
+    [listed] = [k for k in (await _call("GET", "/admin/keys?tenant_id=acme")).json()["keys"]
+                if k["key_id"] == created["key_id"]]
+    assert listed["expires_at"] == created["expires_at"]
+
+    class _After(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime(2099, 1, 1, 0, 0, 1, tzinfo=tz)
+
+    monkeypatch.setattr(akm, "datetime", _After)
+    refused = await _call("GET", "/v1/models", created["key"])
+    assert refused.status_code == 401 and "expired" in refused.json()["detail"]
+
+
+async def test_a_team_admin_may_issue_an_expiring_key(env):
+    r = await _create({"expires_at": "2099-01-01T00:00:00Z"}, SRE)
+    assert r.status_code == 201 and r.json()["team"] == "payments", r.text
+
+
+async def test_an_expiring_admin_key_cannot_rotate_a_key(env):
+    """Rotating returns the new raw key, which can outlive or outrank the caller's."""
+    store, _audit, _cfg = env
+    r = await _create({"tenant_id": "ops", "admin": True,
+                       "expires_at": "2099-01-01T00:00:00Z"})
+    short, short_id = r.json()["key"], r.json()["key_id"]
+    lasting = (await _create({"tenant_id": "acme", "admin": True})).json()["key_id"]
+    before = _stored(store)
+    for wanted in (lasting, short_id):
+        r = await _call("POST", f"/admin/keys/{wanted}/rotate", key=short)
+        assert r.status_code == 403 and "expir" in r.text, r.text
+    assert _stored(store) == before
+
+
+@pytest.mark.parametrize("value", ["2020-01-01T00:00:00Z", "2099-01-01T00:00:00", "soon", 5, None])
+async def test_a_bad_expiry_is_a_422_that_names_the_field(env, value):
+    r = await _create({"tenant_id": "acme", "expires_at": value})
+    if value is None:                                   # null: no expiry, as absent
+        assert r.status_code == 201 and r.json()["expires_at"] is None, r.text
+    else:
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["errors"][0]["field"] == "expires_at", r.text
 
 
 # ── audit and store failures ────────────────────────────────────────────────

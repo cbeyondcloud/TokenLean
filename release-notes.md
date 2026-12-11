@@ -21,7 +21,57 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-11
+
+### Rotating keys can no longer hand a developer an admin or gateway key — Bug fix
+The portal's Rotate copied the tenant's newest key, so a plain key in a tenant where an admin or
+gateway key was issued after it got that admin or gateway key back. Rotate now copies the key the
+caller used (its tier, binding and flags); a plain key, a gateway key or a portal session is
+refused (403, nothing changed) when the rotation would replace an unexpired admin or gateway key
+other than its own. An unbound admin key rotates as before and keeps its own rights. Likewise a
+team-bound admin key can no longer rotate a key of its team it could not create (an admin or
+gateway key, another tier, a user with a `rate_limit.per_user` limit, a user who holds a key
+outside the team, a field it cannot set): 403; its own still rotates.
+
 ## 2026-12-10
+
+### A proxy key can be given an expiry time — Enhancement (OSS)
+`POST /admin/keys` takes an optional `expires_at` (ISO 8601 with an offset). From then on the key is
+refused with a 401, on every replica at once: it is checked against the clock on each request. Keys
+without one behave as before. Rotating a key never extends it, and an expiring key cannot rotate
+keys (403). Tenant-wide rotation does not replace expired keys. Upgrade every replica first: an
+older one accepts the key after its expiry.
+- **OSS:** the field on create and in key views.
+- **[Enterprise]:** the same API on the managed service — <https://tokenlean.cbeyond.cloud/>
+
+### A monthly spend cap per person — Enhancement (OSS)
+Beside the tenant's and the team's cap, `users.<user>.monthly_spend_cap_usd` (or
+`tenants.<id>.users.<user>`, also settable over `/admin/routing`) caps what the user bound to a
+proxy key may spend in a month: over it, a 429 `user_spend_cap_exceeded` before any provider call.
+It keys on the key's binding, never `X-User-ID`, and fails closed: if a capped person's counter
+cannot be read, the request is refused. The portal's docs chat now answers any spend cap's refusal
+with that 429 instead of a 502. Needs `rate_limit.spend_cap.enabled`. Upgrade every replica
+before setting `users` over `/admin/routing`, and remove it before a rollback.
+- **OSS:** the cap, its counter and the config.
+- **[Enterprise]:** the same on the managed service — <https://tokenlean.cbeyond.cloud/>
+
+### One proxy key can be suspended and resumed — Enhancement (OSS)
+`POST /admin/keys/{key_id}/suspend` refuses that key with a 403 until `/resume`, without revoking
+it or touching the tenant's other keys; both are audited. Other replicas follow within the key
+store's refresh time (5 s with the Postgres store) while they can read it. A team-bound admin cannot lift a suspension an
+unbound admin set. The portal's Rotate revokes suspended keys for good, and gives a suspended key
+only when no usable key was left. Finish upgrading every replica first: an older one ignores the
+flag.
+- **OSS:** the two routes and the `key_suspended` field in key views.
+- **[Enterprise]:** the same API on the managed service — <https://tokenlean.cbeyond.cloud/>
+
+### Usage can be broken down by client tool — Enhancement (OSS + Enterprise)
+A request header `X-Agentic-Tool` is on the default usage-tag allow-list and in the shipped
+billing template, and the usage rollups accept `group_by=tool`. A config that sets its own
+`billing.metering.tags.headers` list records it only once the line is added. A client that
+cannot send a custom header shows as `(none)`.
+- **OSS:** the tag on `usage_events.tags`.
+- **[Enterprise]:** the `tool` rollup in the tenant and admin usage views' API — <https://tokenlean.cbeyond.cloud/>
 
 ### filelock updated to clear its security advisory — Bug fix
 `filelock` moves from 4.2.11 to 4.4.2 in the proxy, both sidecars that carry it and the document

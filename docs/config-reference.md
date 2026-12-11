@@ -165,9 +165,25 @@ admin: `X-Tenant-ID` and `x_rag_collection` are ignored and another tenant's bat
 
 Rotating keys: `rotate_tenant_keys_per_binding(tenant)` issues **one new key per binding** — the
 tenant's unbound keys and each team, and within either each bound user (see "/admin/keys") — each keeping its team, user, tier, trust flags and extra metadata
-(the tenant's IP allowlist and any suspension carry to all), and revokes every old key in one
-store write. `rotate_tenant_keys(tenant)` keeps its single-key result for a tenant whose keys share
-one binding, and refuses, changing nothing, for a tenant with several.
+(the tenant's IP allowlist and any tenant-wide suspension carry to all), and revokes every old key
+in one store write. Of per-key suspensions: a binding with a usable key (unexpired, not suspended)
+gets a usable one, and its suspended keys are only revoked, so those secrets are dead for good; a
+binding with no usable key gets a suspended key, resumable only by an unbound admin if any of its
+unexpired keys was.
+Expired keys are revoked and not replaced; a tenant with no unexpired key is refused, changing
+nothing. `rotate_tenant_keys(tenant)` keeps its single-key result for a tenant whose unexpired keys
+share one binding, and refuses, changing nothing, for a tenant with several.
+Both take an optional `caller` (`RotationCaller(key_hash)`; `None` as the hash is a portal
+session). Without one (the operator) each binding copies its newest usable key, as above. With one,
+the caller's binding copies the caller's **own** key, and a caller that is not an unbound admin key
+is refused (`KeyRightsRefused`, changing nothing) when the rotation would replace an unexpired admin
+or gateway key other than its own; `rotate_tenant_keys_per_binding` also refuses such a caller
+when the tenant's keys span more than one binding (it would receive every binding's raw key). The
+portal's `POST /portal/proxy-key/rotate` always passes its caller, so a plain key or a session gets
+**403** there instead of an admin or gateway key. `rotate_key(key_id, caller=...)` refuses such a
+caller a key it could not have created (a trust flag, another tier, a user in
+`RotationCaller.reserved_users`, a user who holds a key of the tenant outside the key's team, a
+field outside what create sets), its own key excepted.
 
 A team's settings live under `teams.<team>` (in this file, or in the tenant's own
 `tenant_configs` overrides), with the operator's `tenants.<id>.teams.<team>` merged over them.
@@ -194,6 +210,49 @@ teams:
 The `default` team never has settings, a cap or an overlay: a deployment that binds no key to a
 team and has no `teams:` block behaves exactly as before.
 
+### users — a monthly spend cap per person
+
+A **person** is the user a proxy key is bound to (`user` on `POST /admin/keys`; see "/admin/keys").
+Their cap is `users.<user>.monthly_spend_cap_usd`, and `tenants.<tenant>.users.<user>` wins over
+it for that tenant. `<user>` is matched exactly as it is bound to the key (case included). Both are
+also settable over HTTP (see "/admin/routing").
+
+```yaml
+users:
+  alice@example.com: {monthly_spend_cap_usd: 25}
+tenants:
+  ACME-PRD-01:
+    users:
+      bob@example.com: {monthly_spend_cap_usd: 100}
+```
+
+The cap is checked by G00 while `rate_limit.spend_cap.enabled` is on (same `grace_pct` and
+`exempt_tenants` as the tenant cap) against the person's own counter
+`t:<tenant>:user:<tag>:spend:<YYYYMM>` (an e-mail address, or a name shaped like a digest, is stored
+there as its digest), after the
+tenant's cap and the team's, which still apply. Over it: **429 `user_spend_cap_exceeded`**
+(`Retry-After: 86400`) before any provider call. Absent or `0` = no cap for that person.
+
+It **fails closed**, unlike the tenant and team caps, which admit a request when their counter cannot
+be read: with a cap set for a person, an unreadable counter refuses their request (429, "could not
+be checked", `Retry-After: 60`), and so does a negative, NaN, infinite or non-numeric cap
+("misconfigured", `Retry-After: 3600`). So does an entry that is not a block (`alice: 25`). A person
+with no cap is not affected. **Quote user ids in YAML**: an unquoted number is still matched by its
+text, with a warning.
+
+Like the tenant's and the team's, the cap is **soft**: a call's cost is added to the counter after
+the answer, so calls in flight are not counted yet, and a counter write the store refuses is logged
+as a warning (`spend counter bump failed`) and that call's cost is never counted.
+
+It follows the key's binding, never a request header: `X-User-ID` cannot change it, and a key bound
+to nobody (including one an admin issues without `user`) has no person cap, though the team's and
+the tenant's still apply. Every user-bound key of one person shares one counter, and spend is counted
+whether or not a cap is set, so a cap added mid-month counts the month so far. The portal's docs
+chat called with a user's key counts as that user (over a cap it answers the same 429); asked from
+a signed-in portal session it has no key and no person cap. The counter holds
+only spend recorded since this release was deployed. It sends no `spend_cap.reached` or warning
+event.
+
 ### key_store — where proxy keys are validated
 
 ```yaml
@@ -216,7 +275,9 @@ backends do not serialise writers across processes**: with more than one replica
 writes at the same moment (through `/admin/keys` on different replicas) can lose one of them; use
 `postgres` there. The blob backends are unchanged: a revocation reaches other replicas
 within `KEY_FILE_CHECK_SECONDS` (local file, default 1 s) or `KEY_SECRET_CHECK_SECONDS` (Secret
-Manager, default 5 s), with `KEY_CACHE_TTL_SECONDS` (300 s) as the backstop. A host that installs
+Manager, default 5 s), and each replica reloads at least every `KEY_CACHE_TTL_SECONDS` (300 s). That
+is not a bound on staleness: while the store cannot be read, a replica keeps serving the last copy
+it read, for as long as that lasts. A host that installs
 its own Postgres store (`PROXY_KEYS_BACKEND=postgres`, the commercial deploy) keeps `backend: blob`
 here. Tables: `infra/migrations/proxy_keys.sql` (down: `infra/migrations/down/proxy_keys.sql`,
 destructive).
@@ -237,16 +298,50 @@ store keeps only its hash; a listing shows neither.
 
 | Method and path | Request | Success |
 |---|---|---|
-| `POST /admin/keys` | `{tenant_id, team?, user?, tier?, label?, admin?, gateway?}` — `tenant_id` required for an unbound admin key (a team-bound one defaults to its own tenant and team); `team` 1–64 of `A-Z a-z 0-9 . _ -`, not `default`; `user` 1–128 of `A-Z a-z 0-9 . _ @ + -`; `tier` `free` (default) or `enterprise`; `label` 1–128 printable ASCII; unknown fields refused | **201** `{key, key_id, tenant_id, team, user, tier, admin, gateway, suspended, label, created_at, notice}` |
-| `GET /admin/keys?tenant_id=&team=&user=` | optional filters | **200** `{keys: [{key_id, tenant_id, team, user, tier, admin, gateway, suspended, label, created_at}], count}` |
+| `POST /admin/keys` | `{tenant_id, team?, user?, tier?, label?, admin?, gateway?, expires_at?}` — `tenant_id` required for an unbound admin key (a team-bound one defaults to its own tenant and team); `team` 1–64 of `A-Z a-z 0-9 . _ -`, not `default`; `user` 1–128 of `A-Z a-z 0-9 . _ @ + -`; `tier` `free` (default) or `enterprise`; `label` 1–128 printable ASCII; `expires_at` an ISO 8601 time with an offset, in the future (see below); unknown fields refused | **201** `{key, key_id, tenant_id, team, user, tier, admin, gateway, suspended, key_suspended, label, created_at, expires_at, notice}` |
+| `GET /admin/keys?tenant_id=&team=&user=` | optional filters | **200** `{keys: [{key_id, tenant_id, team, user, tier, admin, gateway, suspended, key_suspended, label, created_at, expires_at}], count}` |
 | `DELETE /admin/keys/{key_id}` | — | **200** `{revoked: true, key_id, ...}` |
 | `POST /admin/keys/{key_id}/rotate` | — | **200** `{key, key_id, replaced_key_id, ...}`: a new key with the same tenant, team, user, tier, trust flags, label and extra metadata (and the tenant's IP allowlist and the key's suspension); the old key is revoked in the same store write |
+| `POST /admin/keys/{key_id}/suspend` | — | **200** `{key_id, ..., suspended: true, key_suspended: true, ...}` (the key's listing view). The key is refused with **403** `API key suspended` until resumed; nothing is revoked. An admin key cannot suspend itself (**403**) |
+| `POST /admin/keys/{key_id}/resume` | — | **200** the key's view with `key_suspended: false` (`suspended` stays `true` while the whole tenant is suspended) |
 
-Errors: **401** no or invalid key; **403** not an admin key, or a team-bound admin key reaching
-outside its team; **404** no key with that id in the caller's scope (also a malformed id);
+Errors: **401** no or invalid key; **403** not an admin key, a team-bound admin key reaching
+outside its team, or one rotating a key of its team it could not have created (an admin or gateway
+key, another tier, a user listed in `rate_limit.per_user`, a user who holds a key of the tenant
+outside the team, a field it cannot set), its own key excepted; **404** no key with that id in the caller's scope (also a malformed id);
 **409** an id prefix that names more than one key; **413** a body over 1 MiB; **422** an invalid body,
 `{"detail": {"error": "invalid_request", "errors": [{"field", "message"}]}}`; **503** the key
 store is unavailable, or the audit log is not wired (below).
+
+**Expiring keys.** `expires_at` is optional; without it a key never expires. It is stored and
+shown in UTC (`null` when none). From that instant the key is refused with **401** `API key
+expired`: each replica compares it with its own clock on every request, so there is no refresh or
+cache delay (keep the replicas' clocks synchronised). A request already admitted, and a request
+already queued for batch, still complete. It cannot be changed afterwards: issue another key.
+Rotating one key keeps its expiry and an expired key cannot be rotated (**422**); a tenant-wide
+rotation ignores expired keys and takes an expiry only where every unexpired key of that binding
+has one. **An expiring key cannot rotate keys**: `POST /admin/keys/{key_id}/rotate` and
+`POST /portal/proxy-key/rotate` answer **403**, since the new key could outlast or outrank it (a
+portal session is not affected). An expiring *admin* key can still issue keys with
+`POST /admin/keys`, ones that do not expire included. An expired key stays
+listed until it is revoked, so revoke short-lived keys (and prefer `key_store: postgres` when
+issuing many). **A replica running an older release does not know `expires_at` and accepts the key
+after it**: finish upgrading every replica before relying on it, and revoke expiring keys before a
+rollback.
+
+**Suspending one key** is reversible and separate from the tenant-wide suspension:
+`suspended` in a view is true when either applies, `key_suspended` only for this one, and neither
+lifts the other. A suspension set by an unbound admin can be resumed only by an unbound admin (a
+team-bound one gets **403**); rotating a suspended key gives a suspended key. A tenant-wide
+rotation keeps a per-key suspension only where the binding has no usable key (see "Rotating keys"
+under "teams"). It suspends a key,
+not a person: an admin who may issue keys can issue another one. The replica that took the call
+refuses the key at once; the others within the key store's refresh time (`key_store:
+postgres`: `refresh_seconds`, 5 s by default; a local key file: 1 s; Secret Manager: 5 s). While a
+replica cannot read the store, `postgres` bounds the delay at `max_stale_seconds` (then 503); the
+blob backends have **no bound**: it keeps serving the last copy it read until a read succeeds. A
+replica still running an older release ignores `key_suspended`: finish the upgrade before
+relying on it. Suspending and resuming write `proxy_key.suspended` / `proxy_key.resumed`.
 
 A key bound to a **user** is that user: the request's `user_id` and G00 rate-limit principal
 (`rate_limit.per_user`), and an `X-User-ID` override does not apply to it, as no `X-Team` applies
@@ -263,9 +358,9 @@ see `key_store.backend: postgres` in the proxy's config.
 |---|---|---|
 | `admin_api.require_audit` | `true` | Refuse admin changes (`/admin/keys`, `/admin/routing`) with **503** while the audit log is not wired (`DATABASE_URL` unset or the database not reached yet), so no change goes unrecorded. `false` allows them; the would-be audit row is then logged as a warning. A row that fails to write after the change is logged at ERROR with its content. |
 
-### /admin/routing — routing rules and team limits over HTTP
+### /admin/routing — routing rules and team and person limits over HTTP
 
-An admin-managed **fragment** of this config — routing rules and team limits — set over HTTP,
+An admin-managed **fragment** of this config — routing rules and team and person limits — set over HTTP,
 validated, versioned and applied without a restart. It is an overlay: deep-merged over the
 loaded config (this file, the params files and `CONFIG_OVERLAYS`) with the `CONFIG_OVERLAYS`
 rules (mappings merge key by key, a list or scalar replaces). It may hold only these paths, which
@@ -279,11 +374,18 @@ rate_limit:
 teams:
   <team>: {monthly_spend_cap_usd, config: {groups: {G6_routing: {...}},
                                            proxy: {default_model, fallback_request_model}}}
+users:
+  <user>: {monthly_spend_cap_usd}      # a person's cap (see "users")
 tenants:
   <tenant>:
     groups: {G6_routing: {...}}        # one tenant's routing (tier -> model map, rules)
     teams:  {<team>: {...}}            # one team of one tenant: same block as teams.<team>
+    users:  {<user>: {...}}            # one person of one tenant: same block as users.<user>
 ```
+
+An older release does not know `users`: it refuses the whole stored version, team caps and routing
+included. Upgrade every replica before putting `users` in a fragment, and take it out before rolling
+back.
 
 `G6_routing` here may set `enabled`, `tiers`, `tiers_by_provider`, `rules`, `strategy`,
 `strategy_weights`, `canary_pct`, `on_unreachable_tier`, `on_unconfigured_model`,
@@ -697,7 +799,7 @@ Both columns are additive (`ADD COLUMN IF NOT EXISTS`, applied by the app at sta
 | `group_savings_enabled` | `true` | Persist the per-group `group_savings` JSONB on each row (C1). Set `false` to drop the extra write. |
 | `persist_all_outcomes` | `true` | Persist an observability-only row for non-2xx outcomes (C2). Set `false` to restore the pre-C2 2xx-only write. Never affects billed request counts either way. |
 | `tags.enabled` | `true` | Record **usage tags**: each request header on the `tags.headers` allow-list becomes one key of `usage_events.tags`; every other header is ignored. |
-| `tags.headers` | the ten `X-Agentic-*` identity headers | Allow-list, `header name: tag key` (header names match in any case; tag keys `[a-z][a-z0-9_]*`, at most 64 entries). Default: `X-Agentic-Team: team`, `X-Agentic-User: user`, `X-Agentic-Repo: repo`, `X-Agentic-Pipeline: pipeline`, `X-Agentic-Run-Id: run_id`, `X-Agentic-Step: step`, `X-Agentic-Agent: agent`, `X-Agentic-Parent-Agent: parent_agent`, `X-Agentic-Tier: tier`, `X-Agentic-Policy-Version: policy_version`. A value set here **replaces** the default list; `{}` records nothing. |
+| `tags.headers` | the eleven `X-Agentic-*` identity headers | Allow-list, `header name: tag key` (header names match in any case; tag keys `[a-z][a-z0-9_]*`, at most 64 entries). Default: `X-Agentic-Team: team`, `X-Agentic-User: user`, `X-Agentic-Repo: repo`, `X-Agentic-Pipeline: pipeline`, `X-Agentic-Run-Id: run_id`, `X-Agentic-Step: step`, `X-Agentic-Agent: agent`, `X-Agentic-Parent-Agent: parent_agent`, `X-Agentic-Tier: tier`, `X-Agentic-Policy-Version: policy_version`, `X-Agentic-Tool: tool` (the client tool the request came from; a list written before it existed does not include it: add the line, or the tool is not recorded). A value set here **replaces** the default list; `{}` records nothing. |
 | `tags.max_value_chars` | `256` | Longer values are cut to this length (at most `1024`). |
 | `tags.tenant_only_keys` | `[user]` | Tag keys only tenant-level keys may read back: they are stored for every request (per-user cost and chargeback), but a **team-bound** key's `/admin/usage-export` has them removed, and any `user_id` blanked. Unbound and admin keys see them. An unreadable value hides the default. |
 
@@ -726,6 +828,7 @@ Request throttling at the gate (token bucket). Lives at the top level, not under
 | `enabled` | `true` | Enable rate limiting |
 | `default.requests_per_minute` | `60` | Per-minute limit applied to all callers without an override |
 | `default.requests_per_hour` | `1000` | Per-hour limit applied to all callers without an override |
+| `spend_cap.*` | *(off)* | The switch, grace and exemptions the tenant, [team](#teams--a-team-level-under-the-tenant) and [person](#users--a-monthly-spend-cap-per-person) spend caps share |
 | `per_user.<id>.requests_per_minute` / `.requests_per_hour` | *(per user)* | Override limits for a specific proxy key (matched on the key-bound principal, never an `X-User-ID` override) |
 | `per_team.<id>.requests_per_minute` / `.requests_per_hour` | *(per team)* | Override limits for a team. Matches only an **authenticated** team: the team a key is bound to (see [teams](#teams--a-team-level-under-the-tenant)), or a gateway key's `X-Team` — `X-Team` is trusted only from a key issued with `gateway: true`; every other key is team `default` |
 

@@ -71,7 +71,9 @@ rate_limit:
   # portal into tenant_configs) > tier default (billing.rate_card.<tier>). Absent /
   # 0 cap means unlimited. Exempt tenants are never gated. Fail-open on Redis error.
   # The same switch, grace and exemptions apply each team's own cap
-  # (teams.<team>.monthly_spend_cap_usd, below): 429 team_spend_cap_exceeded.
+  # (teams.<team>.monthly_spend_cap_usd, below): 429 team_spend_cap_exceeded; and each
+  # person's (users.<user>.monthly_spend_cap_usd, below): 429 user_spend_cap_exceeded, which
+  # unlike the other two refuses when the counter cannot be read.
   spend_cap:
     enabled: false
     grace_pct: 0
@@ -118,6 +120,11 @@ rate_limit:
 #         G5_cache: {cache_scope: tenant+model}
 #       proxy:
 #         default_model: gpt-4o-mini
+# A monthly spend cap per person (optional): the user a proxy key is bound to (/admin/keys
+# `user`), never an X-User-ID header. tenants.<id>.users.<user> wins for that tenant. Needs
+# rate_limit.spend_cap.enabled. See docs/config-reference.md "users".
+# users:
+#   alice@example.com: {monthly_spend_cap_usd: 25}
 # Where proxy keys are validated (optional; absent = blob, as before). blob: the local key file
 # or the Secret Manager secret. postgres: the proxy_keys table (DATABASE_URL): each replica
 # re-reads it every refresh_seconds, so a key revoked through /admin/keys or any replica is

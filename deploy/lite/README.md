@@ -3,7 +3,7 @@
 LITE is TokenLean as a **gateway only**. It uses the same code and the same OSS image as the full stack, with the [LITE profile](config/agentic.yaml) applied on top of the shipped config:
 
 - **On:** authentication with per-user proxy keys, choosing the provider from the model name (OpenAI, Anthropic, Gemini, Mistral, Bedrock, Azure, any OpenAI-compatible endpoint), failover, rate limits and spend caps, a `usage_events` row and Prometheus metrics for every call, cost headers, provider prompt caching, and exact-match response caching. The trust and safety checks (PII, prompt injection, context trust, tool eligibility) also run, in `flag` mode, which records findings and never edits or blocks.
-- **Teams (one tenant, teams under it):** proxy keys bound to a team and a user, issued, revoked and rotated over HTTP (`/admin/keys`) and kept in Postgres; each team's monthly spend cap enforced (a `429` before any provider call); team limits and routing rules set over HTTP (`/admin/routing`); the `X-Agentic-*` usage tags (run, step, agent, ...) recorded on each usage row. See [Teams and keys](#teams-and-keys).
+- **Teams (one tenant, teams under it):** proxy keys bound to a team and a user, issued, revoked, rotated, suspended and resumed over HTTP (`/admin/keys`) and kept in Postgres; each team's monthly spend cap enforced (a `429` before any provider call); team limits and routing rules set over HTTP (`/admin/routing`); the `X-Agentic-*` usage tags (run, step, agent, tool, ...) recorded on each usage row. See [Teams and keys](#teams-and-keys).
 - **Off:** every optimisation that changes the prompt, the model or the answer: compression, routing/cascade, the semantic cache, the step cache, memory, output and reasoning control, tool pruning, and so on. Also off: G21's request-editing knobs (system-message reordering, cache_control markers; its provider prompt-cache key stays) and the reasoning-model output-budget raise.
 - **Refused:** a model the config does not know gets a `400` (`model_not_configured`) instead of being answered by the default model.
 
@@ -118,17 +118,22 @@ LITE runs one tenant (`LITE_TENANT_ID`) with teams under it. Proxy keys live in 
 
 ```bash
 ADMIN="Authorization: Bearer $TOKENLEAN_ADMIN_KEY"   # or put the header in a file: curl -H @file
-# a key for alice in team payments (the raw key is shown once)
+# a key for alice in team payments (the raw key is shown once). Add "expires_at":"2027-01-31T00:00:00Z"
+# for a key that stops working then.
 curl -s -X POST -H "$ADMIN" -H 'Content-Type: application/json' \
   -d '{"tenant_id":"LITE-LOC-01","team":"payments","user":"alice@example.com"}' \
   http://127.0.0.1:4100/admin/keys
 curl -s -H "$ADMIN" 'http://127.0.0.1:4100/admin/keys?team=payments'      # list (no raw keys)
 curl -s -X DELETE -H "$ADMIN" http://127.0.0.1:4100/admin/keys/<key_id>   # revoke
+curl -s -X POST -H "$ADMIN" http://127.0.0.1:4100/admin/keys/<key_id>/suspend   # refuse for now
+curl -s -X POST -H "$ADMIN" http://127.0.0.1:4100/admin/keys/<key_id>/resume    # allow again
 # team payments may spend 50 USD a month (replaces the whole routing overlay; see GET first)
 curl -s -X PUT -H "$ADMIN" -H 'Content-Type: application/json' \
   -d '{"fragment":{"tenants":{"LITE-LOC-01":{"teams":{"payments":{"monthly_spend_cap_usd":50}}}}}}' \
   http://127.0.0.1:4100/admin/routing
 ```
+
+A person (the `user` a key is bound to) takes a cap the same way, beside `teams` in the same fragment: `"users":{"alice@example.com":{"monthly_spend_cap_usd":20}}`. Over it, `429 user_spend_cap_exceeded`; it is refused too if their counter cannot be read.
 
 `scripts/issue-key.sh --api http://127.0.0.1:4100` does the same from the command line. A team-bound key's requests are metered under its team (`usage_events.team`; `default` for a key with no team), counted against its team's cap and limits (`rate_limit.per_team`), and its team cannot be changed by a request header. A team over its cap gets `429 team_spend_cap_exceeded` until the month ends or the cap is raised. Keys and routing changes are audited.
 

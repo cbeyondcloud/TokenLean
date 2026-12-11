@@ -13,8 +13,9 @@ from redis.exceptions import ResponseError
 
 from middleware import RequestContext
 from cache.redis_pool import get_redis as _get_redis
-from tenancy.resolver import DEFAULT_TEAM, team_tag
-from tenancy.teams import InvalidTeamCap, team_monthly_spend_cap
+from tenancy.resolver import DEFAULT_TEAM, team_tag, user_tag
+from tenancy.teams import (InvalidSpendCap, InvalidTeamCap, team_monthly_spend_cap,
+                           user_monthly_spend_cap)
 from trial import trial_summary
 import events
 
@@ -147,6 +148,13 @@ class G00RateLimit:
         so the tenant's purge removes it. ``team_tag``: the name never adds a key segment."""
         month = time.strftime("%Y%m", time.gmtime(now if now is not None else time.time()))
         return f"{redis_prefix}team:{team_tag(team)}:spend:{month}"
+
+    @staticmethod
+    def user_spend_key(redis_prefix: str, user: str, now: Optional[float] = None) -> str:
+        """A person's monthly running-USD spend counter (#172), inside the tenant's namespace.
+        ``user_tag`` (team_tag's key-safe form): an e-mail address is stored as its digest."""
+        month = time.strftime("%Y%m", time.gmtime(now if now is not None else time.time()))
+        return f"{redis_prefix}user:{user_tag(user)}:spend:{month}"
 
     @staticmethod
     def trial_key(redis_prefix: str) -> str:
@@ -360,6 +368,45 @@ class G00RateLimit:
         await self._maybe_warn_budget(ctx, redis, scfg, tenant_id, redis_prefix, cap, spent,
                                       team=team)
 
+    async def _check_user_spend(self, ctx, rl_cfg: Dict[str, Any]) -> None:
+        """Per-person monthly running-USD spend gate (#172).
+
+        The person is the user the key is bound to (``ctx.key_user``), never an
+        ``X-User-ID`` header; a key bound to nobody has no person cap. The cap is
+        ``user_monthly_spend_cap`` (``tenancy.teams``), under the same switch, grace and
+        exemptions as the tenant's cap, checked after it and the team's. **Fails closed**,
+        unlike those two: with a cap set, a counter that cannot be read refuses the request.
+        This method therefore catches its own store errors."""
+        scfg = rl_cfg.get("spend_cap") or {}
+        user = getattr(ctx, "key_user", "") or ""
+        if not scfg.get("enabled", False) or not user:
+            return
+        tenant_id = getattr(ctx, "tenant_id", "default")
+        if tenant_id in set(scfg.get("exempt_tenants") or ["admin", "default"]):
+            return
+
+        def refused(retry_after: int, why: str) -> RateLimitExceeded:
+            return RateLimitExceeded(
+                retry_after=retry_after, limit_type="user_spend_cap_exceeded",
+                scope=f"tenant={tenant_id},user={user},{why}")
+
+        try:
+            cap = user_monthly_spend_cap(ctx.config, tenant_id, user)
+        except InvalidSpendCap:
+            raise refused(3600, "cap_invalid=true")
+        if cap is None:
+            return
+        ceiling = cap * (1 + float(scfg.get("grace_pct", 0) or 0) / 100.0)
+        try:
+            key = self.user_spend_key(counter_prefix(ctx), user)
+            spent = float(await _get_redis().get(key) or 0.0)
+        except Exception as exc:
+            logger.warning("[%s] G00 user spend check failed; the request is refused: %s",
+                           ctx.request_id, exc)
+            raise refused(60, "check_failed=true")
+        if spent >= ceiling:
+            raise refused(86400, f"cap_usd={cap:.4f},spent_usd={spent:.4f}")
+
     async def _maybe_warn_budget(self, ctx, redis, scfg, tenant_id, redis_prefix,
                                  cap: float, spent: float, team: Optional[str] = None) -> None:
         """Emit a one-shot ``budget.threshold`` event (``team_budget.threshold`` for a team's
@@ -504,6 +551,8 @@ class G00RateLimit:
             except Exception as exc:
                 logger.warning("[%s] G00 team spend gate error (fail-open): %s",
                                ctx.request_id, exc)
+            # The person's own cap (#172). No fail-open wrapper: this one fails closed.
+            await self._check_user_spend(ctx, cfg)
         if not cfg.get("enabled", False):
             return ctx
 
@@ -554,10 +603,12 @@ def counter_prefix(ctx) -> str:
     return getattr(ctx, "redis_prefix", None) or f"t:{getattr(ctx, 'tenant_id', 'default')}:"
 
 
-async def add_to_spend(redis_prefix: str, cost_usd: float, team: Optional[str] = None) -> None:
+async def add_to_spend(redis_prefix: str, cost_usd: float, team: Optional[str] = None,
+                       user: Optional[str] = None) -> None:
     """Add one call's cost to the tenant's monthly spend counter, which ``_check_spend``
     reads, and, for a request of a team other than the default one, to the team's counter,
-    which ``_check_team_spend`` reads: main's for a served request, G13's for a batched one
+    which ``_check_team_spend`` reads, and, for a key bound to a user, to the user's, which
+    ``_check_user_spend`` reads: main's for a served request, G13's for a batched one
     when its answer arrives, so both use one key and one expiry. Nothing for a zero or
     unknown cost; never raises."""
     if not cost_usd > 0:
@@ -565,6 +616,8 @@ async def add_to_spend(redis_prefix: str, cost_usd: float, team: Optional[str] =
     keys = [G00RateLimit.spend_key(redis_prefix)]
     if team and team != DEFAULT_TEAM:
         keys.append(G00RateLimit.team_spend_key(redis_prefix, team))
+    if user:
+        keys.append(G00RateLimit.user_spend_key(redis_prefix, user))
     for key in keys:
         try:
             redis = _get_redis()
@@ -573,7 +626,9 @@ async def add_to_spend(redis_prefix: str, cost_usd: float, team: Optional[str] =
             if float(total) <= cost_usd + 1e-9:
                 await redis.expire(key, 40 * 86400)
         except Exception as exc:
-            logger.debug("spend counter bump failed: %s", exc)
+            # The type only: a store's message can carry its URL, password included.
+            logger.warning("spend counter bump failed, this call's cost is not counted "
+                           "against the cap: %s", type(exc).__name__)
 
 
 _TRIAL_KEY_TTL = 8640000  # 100 days: a trial's send-once keys outlive any trial

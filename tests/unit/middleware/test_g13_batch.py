@@ -698,6 +698,32 @@ class TestABatchedRequestsCostReachesTheSpendCap:
         assert added == [(G00RateLimit.spend_key("t:acme:"), cost),
                          (G00RateLimit.team_spend_key("t:acme:", "payments"), cost)]
 
+    # ── #172: and against the person's cap ────────────────────────────────────────────
+
+    async def test_the_queued_request_names_its_person_only_when_it_has_one(self, make_ctx):
+        from middleware.g13_batch import _accumulate
+        ctx = make_ctx([{"role": "user", "content": "hi"}])
+        ctx.tenant_id, ctx.redis_prefix = "acme", "t:acme:"
+        queued = []
+        for user, impersonator in (("alice", None), ("", None), ("alice", "ops")):
+            ctx.key_user, ctx.impersonator_tenant_id = user, impersonator
+            redis = AsyncMock()
+            redis.xlen = AsyncMock(return_value=0)
+            with patch("middleware.g13_batch._get_redis", return_value=redis):
+                assert await _accumulate(ctx, "topic1") is True
+            queued.append(json.loads(redis.xadd.await_args.args[1]["payload"]).get("spend_user"))
+        # A key bound to nobody names none, nor does an admin key acting as the tenant.
+        assert queued == ["alice", None, None]
+
+    async def test_the_answer_s_cost_is_added_to_the_person_s_counter_too(self, monkeypatch):
+        from middleware.g00_rate_limit import G00RateLimit
+        from savings.calculator import estimate_cost
+        added = self._spend_counter(monkeypatch)
+        assert await self._flush(self._item(spend_user="alice"), self._USAGE) == "completed"
+        cost = pytest.approx(estimate_cost(1200, 300, "gpt-4o-mini"))
+        assert added == [(G00RateLimit.spend_key("t:acme:"), cost),
+                         (G00RateLimit.user_spend_key("t:acme:", "alice"), cost)]
+
 
 class TestCompactJsonToToon:
     """Boundary tests for the lowered TOON array-length trigger threshold

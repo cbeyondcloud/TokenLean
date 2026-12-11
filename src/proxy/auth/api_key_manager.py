@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import threading
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import List, Optional, Tuple
 
@@ -397,6 +398,44 @@ def key_user(metadata: Optional[dict]) -> Optional[str]:
     return user.strip()
 
 
+def parse_expiry(value) -> datetime:
+    """``expires_at`` as an aware UTC time. ValueError for anything but ISO 8601 with an
+    offset (or ``Z``)."""
+    if isinstance(value, str):
+        try:
+            when = datetime.fromisoformat(
+                value[:-1] + "+00:00" if value.endswith("Z") else value)
+            if when.tzinfo is not None:
+                return when.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
+            pass
+    raise ValueError(
+        "expires_at must be an ISO 8601 time with an offset, e.g. 2027-01-31T00:00:00Z")
+
+
+def future_expiry(value) -> datetime:
+    """A new key's ``expires_at`` (:func:`parse_expiry`), which must be in the future."""
+    when = parse_expiry(value)
+    if when <= datetime.now(timezone.utc):
+        raise ValueError("expires_at must be in the future")
+    return when
+
+
+def is_expired(metadata: Optional[dict], now: Optional[datetime] = None) -> bool:
+    """Whether a validated key's ``expires_at`` has come: from that instant on the proxy
+    refuses it (HTTP 401) at ``_authenticate``. Checked against this replica's clock on every
+    request, so no replica waits for a store refresh. A key without one never expires; one
+    set to something unreadable (a store edited by hand) is expired, not eternal."""
+    raw = metadata.get("expires_at") if isinstance(metadata, dict) else None
+    if raw is None:
+        return False
+    try:
+        when = parse_expiry(raw)
+    except ValueError:
+        return True
+    return (now or datetime.now(timezone.utc)) >= when
+
+
 _USER_NAME = re.compile(r"[A-Za-z0-9._@+-]{1,128}")
 
 
@@ -409,12 +448,14 @@ def valid_user_name(name) -> bool:
 def is_suspended(metadata: Optional[dict]) -> bool:
     """Return True when a validated key is flagged suspended in its metadata.
 
-    Suspension is set out-of-band by the key-store lifecycle (management console /
-    ``issue-key.sh``); this proxy only *enforces* it — a suspended key authenticates
-    to a known tenant but is rejected (HTTP 403) at ``_authenticate``. Legacy
-    string-format keys (metadata is None) can never be suspended.
+    Two independent flags, either one enough: ``suspended`` (the tenant's every key,
+    ``set_suspended``) and ``key_suspended`` (this one key, ``set_key_suspended``). The
+    proxy only *enforces* them — a suspended key authenticates to a known tenant but is
+    rejected (HTTP 403) at ``_authenticate``. Legacy string-format keys (metadata is None)
+    can never be suspended.
     """
-    return bool(isinstance(metadata, dict) and metadata.get("suspended"))
+    return bool(isinstance(metadata, dict)
+                and (metadata.get("suspended") or metadata.get("key_suspended")))
 
 
 def is_contract_inactive(metadata: Optional[dict]) -> bool:
@@ -713,6 +754,12 @@ def get_tenant_ip_allowlist(tenant_id: str) -> List[str]:
     return _tenant_allowlist(_load_full_store(), (tenant_id or "").strip())
 
 
+# Fields ``create_key``'s ``extra`` cannot set: each has its own argument or lifecycle call.
+_RESERVED_EXTRA = ("tenant_id", "tier", "created_at", "admin", "suspended",
+                   "contract_inactive", "ip_allowlist", "gateway", "team", "user",
+                   "key_suspended", "key_suspend_locked", "expires_at")
+
+
 def create_key(
     tenant_id: str,
     tier: str = "free",
@@ -724,6 +771,7 @@ def create_key(
     team: Optional[str] = None,
     user: Optional[str] = None,
     user_team_scope: Optional[str] = None,
+    expires_at: Optional[str] = None,
 ) -> Tuple[str, str, dict]:
     """Create a proxy key for a tenant, persist it, refresh the cache.
 
@@ -741,6 +789,8 @@ def create_key(
     team-bound admin issuing the key) refuses, with :class:`KeyScopeError` and nothing
     written, a ``user`` who already holds a key of this tenant outside that team (another
     team's, or a tenant-level one): a team's admin must not take another team's user.
+    ``expires_at`` (ISO 8601 with an offset, in the future; stored in UTC) is when the proxy
+    stops accepting the key (see ``is_expired``). Reserved in ``extra``.
     """
     from tenancy.teams import valid_team_name
 
@@ -751,14 +801,14 @@ def create_key(
         raise ValueError("team must be 1-64 characters of A-Z a-z 0-9 . _ - and not 'default'")
     if user is not None and not valid_user_name(user):
         raise ValueError("user must be 1-128 characters of A-Z a-z 0-9 . _ @ + -")
+    if expires_at is not None:
+        expires_at = future_expiry(expires_at).isoformat()
     raw = raw_key or f"{_KEY_PREFIX}{secrets.token_hex(24)}"
     key_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
     metadata: dict = {}
     if isinstance(extra, dict):
         metadata.update({k: v for k, v in extra.items()
-                         if k not in ("tenant_id", "tier", "created_at", "admin", "suspended",
-                                      "contract_inactive", "ip_allowlist", "gateway", "team",
-                                      "user")})
+                         if k not in _RESERVED_EXTRA})
     metadata.update({
         "tenant_id": tenant_id,
         "tier": (tier or "free").strip().lower(),
@@ -772,6 +822,8 @@ def create_key(
         metadata["team"] = team
     if user is not None:
         metadata["user"] = user
+    if expires_at is not None:
+        metadata["expires_at"] = expires_at
 
     def add(store):
         if key_hash in store:
@@ -915,7 +967,8 @@ def delete_tenant_keys(tenant_id: str) -> int:
 
 
 def _rotated_key(newest: dict, old: dict, tenant_id: str) -> Tuple[str, str, dict]:
-    """A fresh key replacing ``newest``: its tier, extra metadata and trust flags, the
+    """A fresh key replacing ``newest`` (whose extra metadata includes any expiry and per-key
+    suspension): its tier, extra metadata and trust flags, the
     tenant's IP allowlist, and suspension if any old key of the tenant was suspended."""
     raw = f"{_KEY_PREFIX}{secrets.token_hex(24)}"
     key_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
@@ -948,26 +1001,126 @@ def _rotated_key(newest: dict, old: dict, tenant_id: str) -> Tuple[str, str, dic
     return raw, key_hash, metadata
 
 
-def _rotate(tenant_id: str, *, single: bool) -> Tuple[List[Tuple[str, str, dict]], int]:
+@dataclass(frozen=True)
+class RotationCaller:
+    """Who asks for a rotation, when it is not the operator (TL-179): the sha256 of the proxy
+    key it called with, or ``None`` for a portal session, which holds no key and is never an
+    admin. Its rights are read from the store inside the rotation's own write.
+    ``reserved_users``: users it may not bind on create (a team-bound admin: the users listed
+    in ``rate_limit.per_user``), so it may not rotate their keys either."""
+    key_hash: Optional[str] = None
+    reserved_users: frozenset = frozenset()
+
+
+class KeyRightsRefused(PermissionError):
+    """A rotation that would hand its caller, or take away from another holder, an admin or
+    gateway key the caller may not issue. Nothing is written."""
+
+
+_RIGHTS_REFUSAL = ("Refused: this would replace an admin or gateway key, which only an unbound "
+                   "admin key may do. Ask your platform team.")
+
+
+# What a team-bound admin can set when it creates a key (``admin_api.keys._check_create``), plus
+# the lifecycle fields that only restrict a key; a key holding anything else it did not create.
+_TEAM_ROTATABLE = frozenset({"tenant_id", "tier", "created_at", "created", "team", "user",
+                             "label", "expires_at", "suspended", "key_suspended",
+                             "key_suspend_locked", "contract_inactive", "ip_allowlist"})
+
+
+def _trusted(entry) -> bool:
+    """Whether a stored key carries a trust flag (admin, gateway) as the auth reads it."""
+    return is_admin_key(entry) or is_gateway_key(entry)
+
+
+def _caller_rights(store: dict, caller: Optional[RotationCaller]) -> Tuple[bool, Optional[dict]]:
+    """``(restricted, own_entry)``. The operator (``caller`` None) and an unbound admin key are
+    unrestricted. A key that called must still be a usable key of the store (not revoked,
+    expired or suspended since it authenticated), else KeyRightsRefused."""
+    if caller is None:
+        return False, None
+    own = store.get(caller.key_hash) if caller.key_hash else None
+    if own is not None and not isinstance(own, dict):
+        raise KeyRightsRefused("Refused: a legacy-format key cannot rotate keys. Ask your "
+                               "platform team for a current key.")
+    if caller.key_hash and (own is None or is_expired(own) or is_suspended(own)):
+        raise KeyRightsRefused("Refused: the key you called with is no longer a usable key.")
+    return not is_platform_admin(own), own
+
+
+def _could_not_create(store: dict, entry: dict, own: Optional[dict],
+                      caller: RotationCaller) -> Optional[str]:
+    """Why a restricted caller could not have created ``entry`` (so may not rotate it and take
+    the new secret), or None. Mirrors what create refuses a team-bound admin key."""
+    if _trusted(entry):
+        return _RIGHTS_REFUSAL
+    if own is None or entry.get("tier", "free") != own.get("tier", "free"):
+        return "Refused: you can rotate only keys of your own tier."
+    user = key_user(entry)
+    if user is not None and user in caller.reserved_users:
+        return ("Refused: this key is bound to a user with a limit of their own "
+                "(rate_limit.per_user). Ask an unbound admin.")
+    if user is not None and any(
+            isinstance(e, dict) and e.get("tenant_id") == entry.get("tenant_id")
+            and key_user(e) == user and key_team(e) != key_team(entry)
+            for e in store.values()):
+        return ("Refused: this key's user holds a key of the tenant outside your team. Ask an "
+                "unbound admin.")
+    extra = sorted(k for k in entry if k not in _TEAM_ROTATABLE)
+    if extra:
+        return (f"Refused: this key carries fields you cannot set ({', '.join(extra)}). Ask an "
+                "unbound admin.")
+    return None
+
+
+def _rotate(tenant_id: str, *, single: bool,
+            caller: Optional[RotationCaller] = None) -> Tuple[List[Tuple[str, str, dict]], int]:
     """One new key per binding (unbound first, then teams by name; within each, keys bound
     to no user first, then users by name), every old key revoked, in ONE atomic store write.
     A binding is the key's team and user (ST-9): a team's users each keep a key of their
-    own. ``single``: refuse, writing nothing, when the tenant's keys span more than one
-    binding."""
+    own. Expired keys are revoked with the rest but give no binding and no template; a tenant
+    with no unexpired key is refused, writing nothing. A binding with a usable key (unexpired,
+    not suspended on its own) gets a usable one, and its suspended keys are only revoked: those
+    secrets are dead for good. A binding with none gets a suspended key, locked if any of
+    its unexpired keys was. ``single``: refuse, writing nothing, when the unexpired keys span
+    more than one binding.
+
+    ``caller`` (TL-179): none is the operator, as before. With one, the caller's binding copies
+    the caller's OWN key (a key of another tenant: only an unbound admin's, which then copies
+    that tenant's keys as the operator does), and a caller that is not an unbound admin key is
+    refused (KeyRightsRefused, nothing written) when any unexpired key the rotation replaces,
+    other than its own, is an admin or gateway key, and when the tenant's unexpired keys span
+    more than one binding (it would receive every other binding's new raw key)."""
     tenant_id = (tenant_id or "").strip()
     if not tenant_id:
         raise ValueError("tenant_id is required")
 
     def rotate(store):
+        restricted, own = _caller_rights(store, caller)
+        if own is not None and own.get("tenant_id") != tenant_id:
+            if restricted:
+                raise KeyRightsRefused("Refused: a key rotates only its own tenant's keys.")
+            own = None
         old = {
             h: e for h, e in store.items()
             if isinstance(e, dict) and e.get("tenant_id") == tenant_id
         }
         if not old:
             raise ValueError("tenant has no keys to rotate")
+        if restricted and any(_trusted(e) and not is_expired(e)
+                              for h, e in old.items() if h != caller.key_hash):
+            raise KeyRightsRefused(_RIGHTS_REFUSAL)
         bindings: dict = {}
         for entry in old.values():
-            bindings.setdefault((key_team(entry), key_user(entry)), []).append(entry)
+            if not is_expired(entry):
+                bindings.setdefault((key_team(entry), key_user(entry)), []).append(entry)
+        if not bindings:
+            raise ValueError("tenant has no unexpired key to rotate")
+        own_binding = (key_team(own), key_user(own)) if own is not None else None
+        if restricted and not single and len(bindings) > 1:
+            # Every other binding's new raw key would be handed to this caller.
+            raise KeyRightsRefused("Refused: the tenant has keys of other bindings (teams or "
+                                   "users); only an unbound admin key may rotate those.")
         if single and len(bindings) > 1:
             raise ValueError(
                 f"tenant has keys for {len(bindings)} bindings (teams / users / unbound); "
@@ -978,9 +1131,26 @@ def _rotate(tenant_id: str, *, single: bool) -> Tuple[List[Tuple[str, str, dict]
             team, user = binding
             return (team is not None, team or "", user is not None, user or "")
 
+        def template(entry):
+            # What the new key of a binding copies: never less than the binding had (not a
+            # suspension unless every key had one) and never a short-lived key's expiry
+            # while a lasting one exists; of expiring keys, the last to expire.
+            expiry = entry.get("expires_at")
+            return (not entry.get("key_suspended"), expiry is None, str(expiry or ""),
+                    entry.get("created_at") or "")
+
         for binding in sorted(bindings, key=order):
-            newest = max(bindings[binding], key=lambda e: e.get("created_at") or "")
-            issued.append(_rotated_key(newest, old, tenant_id))
+            keys = bindings[binding]
+            # The caller's binding copies the caller's own key, never another of its keys.
+            raw, key_hash, metadata = _rotated_key(
+                own if binding == own_binding else max(keys, key=template), old, tenant_id)
+            # No usable key to lose: the new key is a suspended one (the template was), and
+            # stays locked if any key it replaces was. With a usable key the template is
+            # unsuspended, and the suspended secrets are just revoked.
+            none_usable = all(e.get("key_suspended") for e in keys)
+            if none_usable and any(e.get("key_suspend_locked") for e in keys):
+                metadata["key_suspend_locked"] = True
+            issued.append((raw, key_hash, metadata))
         for h in old:
             del store[h]
         for _raw, key_hash, metadata in issued:
@@ -993,35 +1163,46 @@ def _rotate(tenant_id: str, *, single: bool) -> Tuple[List[Tuple[str, str, dict]
     return issued, revoked
 
 
-def rotate_tenant_keys(tenant_id: str) -> Tuple[str, str, dict, int]:
+def rotate_tenant_keys(tenant_id: str, *,
+                       caller: Optional[RotationCaller] = None) -> Tuple[str, str, dict, int]:
     """Atomically issue a fresh key and revoke ALL existing keys for a tenant (WS24).
 
     One atomic store write (``_mutate_store``), so there is never a window with
     zero valid keys nor one where both old and new coexist across a crash. The new key
-    inherits tier/admin/gateway/team from the newest existing key; a suspended tenant stays
-    suspended (rotation must not be a self-unsuspend loophole).
+    inherits tier/admin/gateway/team from the newest existing key, or from the ``caller``'s own
+    key when one is given (TL-179: see :func:`_rotate` for what such a caller is refused); a
+    suspended tenant stays suspended (rotation must not be a self-unsuspend loophole).
     Returns ``(raw_key, key_hash, metadata, revoked_count)``. Raises ValueError when
-    the tenant has no keys, and — writing nothing — when its keys span more than one
-    binding (unbound and team-bound keys, or several teams): one new key per binding is
+    the tenant has no unexpired key, and — writing nothing — when its unexpired keys span
+    more than one binding (unbound and team-bound keys, or several teams): one new key per
+    binding is
     needed, and this signature can return only one. Use
     :func:`rotate_tenant_keys_per_binding` for such a tenant.
     """
-    issued, revoked = _rotate(tenant_id, single=True)
+    issued, revoked = _rotate(tenant_id, single=True, caller=caller)
     raw, key_hash, metadata = issued[0]
     return raw, key_hash, metadata, revoked
 
 
-def rotate_tenant_keys_per_binding(tenant_id: str) -> Tuple[List[Tuple[str, str, dict]], int]:
+def rotate_tenant_keys_per_binding(
+        tenant_id: str, *,
+        caller: Optional[RotationCaller] = None) -> Tuple[List[Tuple[str, str, dict]], int]:
     """Atomically issue one fresh key per binding of a tenant — its unbound keys, and each
     team; within either, each bound user (ST-9) — and revoke ALL its existing keys (ST-1).
     Each new key takes the tier, extra metadata, trust flags, team and user of the newest old
-    key of its binding; the tenant's IP allowlist and any suspension carry to every new key.
+    unexpired key of its binding; the tenant's IP allowlist and any tenant-wide suspension
+    carry to every new key. A per-key suspension carries to its binding's new key only when the
+    binding has no usable key (:func:`_rotate`).
 
     Returns ``([(raw_key, key_hash, metadata), ...], revoked_count)``, unbound first, then
     teams by name (keys with no user before users by name). Each raw key is returned exactly
-    once. Raises ValueError when the tenant has no keys.
+    once. Raises ValueError when the tenant has no unexpired key. A caller acting for a key
+    must refuse an expiring one: the keys issued here may outlast and outrank it, and should
+    pass it as ``caller`` (TL-179). A caller that is not an unbound admin key is then refused
+    (KeyRightsRefused) unless every unexpired key is of its own binding: it would otherwise
+    receive the other bindings' raw keys.
     """
-    return _rotate(tenant_id, single=False)
+    return _rotate(tenant_id, single=False, caller=caller)
 
 
 def list_tenants() -> List[dict]:
@@ -1086,6 +1267,12 @@ KEY_ID_LENGTH = 16
 
 class KeyScopeError(PermissionError):
     """A key change outside the caller's scope (a user bound outside the caller's team)."""
+
+
+class KeySuspensionLocked(KeyScopeError):
+    """A team scope resuming a key that was suspended without one."""
+
+
 _KEY_ID = re.compile(r"[0-9a-f]{16,64}")
 
 
@@ -1108,7 +1295,8 @@ def key_view(key_hash: str, entry) -> dict:
     if not isinstance(entry, dict):  # legacy string-format entry: its user id
         return {"key_id": key_id(key_hash), "tenant_id": str(entry), "team": None,
                 "user": None, "tier": "legacy", "admin": False, "gateway": False,
-                "suspended": False, "label": None, "created_at": None}
+                "suspended": False, "key_suspended": False, "label": None,
+                "created_at": None, "expires_at": None}
     label = entry.get("label")
     return {
         "key_id": key_id(key_hash),
@@ -1119,8 +1307,10 @@ def key_view(key_hash: str, entry) -> dict:
         "admin": is_admin_key(entry),
         "gateway": is_gateway_key(entry),
         "suspended": is_suspended(entry),
+        "key_suspended": bool(entry.get("key_suspended")),
         "label": label if isinstance(label, str) else None,
         "created_at": entry.get("created_at") or entry.get("created"),
+        "expires_at": entry.get("expires_at"),
     }
 
 
@@ -1181,13 +1371,53 @@ def revoke_key(wanted: str, *, tenant_id: Optional[str] = None,
     return view
 
 
+def set_key_suspended(wanted: str, suspended: bool, *, tenant_id: Optional[str] = None,
+                      team: Optional[str] = None) -> Optional[dict]:
+    """Suspend or resume the one key ``wanted`` names, if it is in the scope. Returns its
+    view, or None (not found, outside the scope, or a legacy string-format entry: nothing
+    written). Reversible, and independent of the tenant-wide ``suspended`` flag.
+
+    A suspension set with no ``team`` scope is locked: a team scope cannot lift it
+    (:class:`KeySuspensionLocked`), and suspending the key again does not unlock it."""
+    found: dict = {}
+
+    def apply(store):
+        key_hash = _find_key(store, wanted, tenant_id, team)
+        if key_hash is None or not isinstance(store[key_hash], dict):
+            return False, None
+        entry = store[key_hash]
+        found["tenant"] = entry.get("tenant_id", "default")
+        before = dict(entry)
+        if suspended:
+            entry["key_suspended"] = True
+            if team is None:
+                entry["key_suspend_locked"] = True
+        else:
+            if team is not None and entry.get("key_suspend_locked"):
+                raise KeySuspensionLocked("the key was suspended outside a team scope")
+            entry.pop("key_suspended", None)
+            entry.pop("key_suspend_locked", None)
+        return entry != before, key_view(key_hash, entry)
+
+    view = _mutate_store(apply, "", announce=False)
+    if view is not None:
+        _announce_change(found["tenant"])
+        logger.info("%s proxy key %s tenant=%s", "Suspended" if suspended else "Resumed",
+                    view["key_id"], view["tenant_id"])
+    return view
+
+
 def rotate_key(wanted: str, *, tenant_id: Optional[str] = None,
-               team: Optional[str] = None) -> Optional[Tuple[str, str, dict, dict]]:
+               team: Optional[str] = None,
+               caller: Optional[RotationCaller] = None) -> Optional[Tuple[str, str, dict, dict]]:
     """Replace the one key ``wanted`` names, if it is in the scope, in ONE store write: a new
     key with the same binding (tenant, team, user), tier, trust flags and extra metadata, the
     tenant's IP allowlist, and the key's suspension; the old key is revoked. Returns
     ``(raw_key, key_hash, metadata, old_view)``, the raw key exactly once, or None (not found
-    or outside the scope: nothing written)."""
+    or outside the scope: nothing written). A ``caller`` that is not an unbound admin key may
+    rotate another key only if it could have created it (``_could_not_create``: no admin or
+    gateway key, its own tier, no user it may not bind, no field it cannot set), and any caller's
+    key must still be live (KeyRightsRefused, TL-179)."""
     found: dict = {}
 
     def rotate(store):
@@ -1195,6 +1425,13 @@ def rotate_key(wanted: str, *, tenant_id: Optional[str] = None,
         if key_hash is None or not isinstance(store[key_hash], dict):
             return False, None
         entry = store[key_hash]
+        restricted, own = _caller_rights(store, caller)
+        if restricted and key_hash != caller.key_hash:
+            reason = _could_not_create(store, entry, own, caller)
+            if reason:
+                raise KeyRightsRefused(reason)
+        if is_expired(entry):
+            raise ValueError("this key has expired and cannot be rotated: create a new one")
         tenant = entry.get("tenant_id", "default")
         raw, new_hash, metadata = _rotated_key(entry, {key_hash: entry}, tenant)
         cidrs = _tenant_allowlist(store, tenant)
