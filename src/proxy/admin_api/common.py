@@ -41,6 +41,9 @@ class AdminScope:
     team: Optional[str]
     actor: str
     caller_tier: str = "free"
+    caller_key_id: str = ""
+    caller_expires: bool = False
+    caller_key_hash: str = ""
 
     @property
     def team_bound(self) -> bool:
@@ -54,10 +57,14 @@ def admin_scope(tenant_metadata: Optional[dict], api_key: str) -> AdminScope:
     meta = tenant_metadata if isinstance(tenant_metadata, dict) else {}
     tenant = str(meta.get("tenant_id") or "default")
     team = key_team(meta)
-    caller_key = key_id(hashlib.sha256((api_key or "").encode("utf-8")).hexdigest())
+    caller_hash = hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()
+    caller_key = key_id(caller_hash)
     actor = f"admin-key:{tenant}" + (f":team={team}" if team else "") + f":key={caller_key}"
     tier = str(meta.get("tier") or "free")
-    return AdminScope(caller_tenant=tenant, team=team, actor=actor, caller_tier=tier)
+    return AdminScope(caller_tenant=tenant, team=team, actor=actor, caller_tier=tier,
+                      caller_key_id=caller_key,
+                      caller_expires=meta.get("expires_at") is not None,
+                      caller_key_hash=caller_hash)
 
 
 async def json_object(request) -> Dict[str, Any]:

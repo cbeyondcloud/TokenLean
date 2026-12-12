@@ -507,6 +507,9 @@ async def _accumulate(ctx: RequestContext, topic: str,
     team = getattr(ctx, "team", "") or DEFAULT_TEAM
     if team != DEFAULT_TEAM and not impersonated:
         item["spend_team"] = team
+    user = getattr(ctx, "key_user", "")          # a user-bound key's person cap (#172)
+    if user and not impersonated:
+        item["spend_user"] = user
     payload = json.dumps(item)
     try:
         if max_backlog and await redis.xlen(stream) >= max_backlog:
@@ -788,7 +791,8 @@ async def _record_batch_job(job_id: str, provider: str, items: List[Dict],
     # Whose spend counter each answer's cost goes to (and its team's, ST-1), and the model it
     # is priced at.
     spend = {it.get("request_id"): {"prefix": it["spend_prefix"], "model": it.get("model"),
-                                    **({"team": it["spend_team"]} if it.get("spend_team") else {})}
+                                    **({"team": it["spend_team"]} if it.get("spend_team") else {}),
+                                    **({"user": it["spend_user"]} if it.get("spend_user") else {})}
              for it in items if it.get("spend_prefix")}
     try:
         await redis.hset(
@@ -876,7 +880,7 @@ async def poll_batch_jobs(cfg: Dict[str, Any]) -> int:
                     owed = spend_map.get(rid) or {}
                     await _add_answer_cost(owed.get("prefix"), rid, owed.get("model") or "",
                                            resp, adapter, cfg, native=True,
-                                           team=owed.get("team"))
+                                           team=owed.get("team"), user=owed.get("user"))
                 else:
                     await _store_batch_result(
                         rid, {"status": "failed", "error": r.get("error", "batch item error")}
@@ -1082,7 +1086,8 @@ async def _flush_batch_loop(
                 _note_batch_provider_outcome(provider, None)
                 await _add_answer_cost(item.get("spend_prefix"), request_id, model,
                                        response_dict, _routed_adapter, cfg,
-                                       team=item.get("spend_team"))
+                                       team=item.get("spend_team"),
+                                       user=item.get("spend_user"))
             except Exception as exc:
                 await _store_batch_result(request_id, {"status": "failed", "error": str(exc)})
                 logger.error("G13 batch item %s failed: %s", request_id, exc)
@@ -1114,9 +1119,10 @@ def _answer_cost(request_id: str, model: str, response: Dict, adapter: Any,
 
 async def _add_answer_cost(spend_prefix: Optional[str], request_id: str, model: str,
                            response: Dict, adapter: Any, cfg: Dict[str, Any],
-                           *, native: bool = False, team: Optional[str] = None) -> None:
+                           *, native: bool = False, team: Optional[str] = None,
+                           user: Optional[str] = None) -> None:
     """Add a batched request's answer cost to its tenant's spend counter, which the spend
-    cap reads, and to its team's when it had one (ST-1). The request was billed, and
+    cap reads, and to its team's (ST-1) and its user's (#172) when it had one. The request was billed, and
     counted against the quota and trial, when it was queued; its cost is known only now. No
     ``spend_prefix``: an admin key sent it as the tenant, or it was queued without one.
     Never raises: the answer is stored either way."""
@@ -1125,7 +1131,8 @@ async def _add_answer_cost(spend_prefix: Optional[str], request_id: str, model: 
     try:
         from middleware.g00_rate_limit import add_to_spend
         await add_to_spend(spend_prefix, _answer_cost(request_id, model, response, adapter,
-                                                      cfg, native=native), team=team)
+                                                      cfg, native=native),
+                           team=team, user=user)
     except Exception as exc:
         logger.warning("G13 batch item %s: its cost was not added to the spend counter: %s",
                        request_id, exc)

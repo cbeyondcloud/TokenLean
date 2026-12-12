@@ -65,8 +65,12 @@ _TEAM_NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _warned: set = set()
 
 
-class InvalidTeamCap(ValueError):
-    """A team's ``monthly_spend_cap_usd`` that is set but is not a usable amount."""
+class InvalidSpendCap(ValueError):
+    """A ``monthly_spend_cap_usd`` that is set but is not a usable amount."""
+
+
+class InvalidTeamCap(InvalidSpendCap):
+    """A team's cap that is set but is not a usable amount."""
 
 
 def _warn_once(message: str, *args: Any) -> None:
@@ -103,6 +107,27 @@ def _team_block(teams: Dict[Any, Any], team: str, where: str) -> Dict[str, Any]:
     return block if isinstance(block, dict) else {}
 
 
+def _user_block(users: Dict[Any, Any], user: str, where: str) -> Dict[str, Any]:
+    """``users[user]``, matching a numeric YAML key by its string form as :func:`_team_block`
+    does. Raises :class:`InvalidSpendCap` for an entry that is not a block (``alice: 25``): a
+    cap someone wrote is never read as no cap."""
+    odd = [k for k in users if not isinstance(k, str)]
+    if odd:
+        _warn_once("%s has user key(s) %s that YAML did not read as text: quote user ids",
+                   where, sorted(repr(k) for k in odd))
+    block = users.get(user)
+    if block is None:
+        block = next((v for k, v in users.items()
+                      if not isinstance(k, (str, bool)) and str(k) == user), None)
+    if block is None:
+        return {}
+    if not isinstance(block, dict):
+        _warn_once("%s: the entry of user %r is not a block (monthly_spend_cap_usd: ...); the "
+                   "user's requests are refused until it is fixed", where, user)
+        raise InvalidSpendCap(f"{where}: the user's entry is not a block")
+    return block
+
+
 def team_settings(config: Any, tenant_id: str, team: str) -> Dict[str, Any]:
     """The team's block: ``teams.<team>`` with ``tenants.<tenant>.teams.<team>`` merged over
     it. ``{}`` for the default team, an unknown team, or malformed config. A new dict when
@@ -122,6 +147,36 @@ def team_monthly_spend_cap(config: Any, tenant_id: str, team: str) -> Optional[f
     absent or zero. Raises :class:`InvalidTeamCap`, with a WARNING, when it is negative,
     NaN, infinite or not a number: a broken cap is not "no cap"."""
     raw = team_settings(config, tenant_id, team).get("monthly_spend_cap_usd")
+    cap = _spend_cap(raw)
+    if cap is not None and math.isnan(cap):
+        _warn_once("team %r of tenant %r: monthly_spend_cap_usd is not a positive number; "
+                   "the team's requests are refused until it is fixed", team, tenant_id)
+        raise InvalidTeamCap(f"team {team!r}: monthly_spend_cap_usd is not a positive number")
+    return cap
+
+
+def user_monthly_spend_cap(config: Any, tenant_id: str, user: str) -> Optional[float]:
+    """The person's cap: ``tenants.<tenant>.users.<user>.monthly_spend_cap_usd``, else
+    ``users.<user>.monthly_spend_cap_usd``, as a positive float; ``None`` (no cap) when it is
+    absent or zero, or ``user`` is empty (a key bound to nobody). ``user`` is the name bound
+    to the key, matched exactly. Raises :class:`InvalidSpendCap` as the team's reader does."""
+    if not user:
+        return None
+    raw = _user_block(_mapping(config, "tenants", tenant_id, "users"), user,
+                      f"tenants.{tenant_id}.users").get("monthly_spend_cap_usd")
+    if raw is None:
+        raw = _user_block(_mapping(config, "users"), user, "users").get("monthly_spend_cap_usd")
+    cap = _spend_cap(raw)
+    if cap is not None and math.isnan(cap):
+        _warn_once("a user of tenant %r: monthly_spend_cap_usd is not a positive number; that "
+                   "user's requests are refused until it is fixed", tenant_id)
+        raise InvalidSpendCap("monthly_spend_cap_usd is not a positive number")
+    return cap
+
+
+def _spend_cap(raw: Any) -> Optional[float]:
+    """A configured amount: ``None`` (no cap) for absent or zero, NaN for one that is not a
+    usable amount."""
     if raw is None:
         return None
     try:
@@ -133,9 +188,7 @@ def team_monthly_spend_cap(config: Any, tenant_id: str, team: str) -> Optional[f
     if cap == 0:
         return None
     if not math.isfinite(cap) or cap < 0:
-        _warn_once("team %r of tenant %r: monthly_spend_cap_usd is not a positive number; "
-                   "the team's requests are refused until it is fixed", team, tenant_id)
-        raise InvalidTeamCap(f"team {team!r}: monthly_spend_cap_usd is not a positive number")
+        return math.nan
     return cap
 
 

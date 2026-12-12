@@ -1,4 +1,5 @@
-"""/admin/routing (ST-10): routing rules and team limits, set over HTTP, versioned, hot-applied.
+"""/admin/routing (ST-10): routing rules and team and person limits, set over HTTP, versioned,
+hot-applied.
 
 The admin-managed **fragment** is a config overlay: deep-merged over the loaded config (file,
 params files and CONFIG_OVERLAYS) with the CONFIG_OVERLAYS rules (``config_loader.deep_merge``:
@@ -8,8 +9,10 @@ limits are made of, at the paths the proxy already reads them from:
     groups:     {G6_routing: <routing>}                  # every tenant
     rate_limit: {per_team: {<team>: {requests_per_minute, requests_per_hour}}}
     teams:      {<team>: <team block>}                   # that team name in every tenant
+    users:      {<user>: {monthly_spend_cap_usd}}        # that key-bound user in every tenant
     tenants:    {<tenant>: {groups: {G6_routing: <routing>},
-                            teams:  {<team>: <team block>}}}
+                            teams:  {<team>: <team block>},
+                            users:  {<user>: {monthly_spend_cap_usd}}}}
 
     <team block> = {monthly_spend_cap_usd, config: {groups: {G6_routing: <routing>},
                                                     proxy: {default_model, fallback_request_model}}}
@@ -43,13 +46,15 @@ import math
 import re
 from typing import Any, Dict, List, Optional
 
+from auth.api_key_manager import valid_user_name
 from tenancy.teams import TEAM_PROTECTED_GROUPS, valid_team_name
 
 logger = logging.getLogger(__name__)
 
 ROUTING_GROUP = "G6_routing"
-SECTIONS = ("groups", "rate_limit", "teams", "tenants")
+SECTIONS = ("groups", "rate_limit", "teams", "users", "tenants")
 TEAM_KEYS = ("monthly_spend_cap_usd", "config")
+USER_KEYS = ("monthly_spend_cap_usd",)
 TEAM_CONFIG_SECTIONS = ("groups", "proxy")
 PROXY_KEYS = ("default_model", "fallback_request_model")
 RATE_KEYS = ("requests_per_minute", "requests_per_hour")
@@ -204,8 +209,24 @@ class _Checker:
             self.rate_limit(fragment["rate_limit"], "rate_limit")
         if "teams" in fragment:
             self.teams(fragment["teams"], "teams")
+        if "users" in fragment:
+            self.users(fragment["users"], "users")
         if "tenants" in fragment:
             self.tenants(fragment["tenants"], "tenants")
+
+    def users(self, users: Any, path: str) -> None:
+        if not self.mapping(users, path):
+            return
+        for user, block in users.items():
+            where = f"{path}.{user}"
+            if not valid_user_name(user):
+                self.err(where, "user names are 1-128 of A-Z a-z 0-9 . _ @ + -")
+            if block is None or not self.mapping(block, where):
+                continue
+            self.keys(block, USER_KEYS, where)
+            if "monthly_spend_cap_usd" in block:
+                self.number(block["monthly_spend_cap_usd"], f"{where}.monthly_spend_cap_usd",
+                            lo=0)
 
     def groups(self, groups: Any, path: str) -> None:
         if not self.mapping(groups, path):
@@ -274,11 +295,13 @@ class _Checker:
                 self.err(where, "tenant ids are 1-128 of A-Z a-z 0-9 . _ -")
             if block is None or not self.mapping(block, where):
                 continue
-            self.keys(block, ("groups", "teams"), where)
+            self.keys(block, ("groups", "teams", "users"), where)
             if block.get("groups") is not None:
                 self.groups(block["groups"], f"{where}.groups")
             if block.get("teams") is not None:
                 self.teams(block["teams"], f"{where}.teams")
+            if block.get("users") is not None:
+                self.users(block["users"], f"{where}.users")
 
     # ── G6_routing ──
 
@@ -452,10 +475,14 @@ def touched(fragment: Dict[str, Any]) -> Dict[str, Any]:
     teams = set((fragment.get("teams") or {}) if isinstance(fragment.get("teams"), dict) else ())
     per_team = ((fragment.get("rate_limit") or {}).get("per_team") or {})
     teams.update(per_team if isinstance(per_team, dict) else ())
+    users = set((fragment.get("users") or {}) if isinstance(fragment.get("users"), dict) else ())
     for block in tenants.values():
         if isinstance(block, dict) and isinstance(block.get("teams"), dict):
             teams.update(block["teams"])
-    return {"sections": sorted(fragment), "tenants": sorted(tenants), "teams": sorted(teams)}
+        if isinstance(block, dict) and isinstance(block.get("users"), dict):
+            users.update(block["users"])
+    out = {"sections": sorted(fragment), "tenants": sorted(tenants), "teams": sorted(teams)}
+    return {**out, "users": sorted(users)} if users else out
 
 
 # ── Store (Postgres) ────────────────────────────────────────────────────────

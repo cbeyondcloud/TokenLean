@@ -19,10 +19,16 @@ from httpx import ASGITransport, AsyncClient
 
 from tests import conftest as c
 
+from middleware.g00_rate_limit import G00RateLimit
+
 _TEAM_KEY = "team-key-payments"
 _PLAIN_KEY = "team-key-none"
 _TENANT = "ACME-PRD-01"
+_USER_KEY = "user-key-alice"
+_USER = "alice@acme.test"
 _KEYS = {
+    hashlib.sha256(_USER_KEY.encode()).hexdigest():
+        {"tenant_id": _TENANT, "tier": "enterprise", "user": _USER},
     hashlib.sha256(_TEAM_KEY.encode()).hexdigest():
         {"tenant_id": _TENANT, "tier": "enterprise", "team": "payments"},
     hashlib.sha256(_PLAIN_KEY.encode()).hexdigest():
@@ -44,15 +50,24 @@ def _config():
     return cfg
 
 
-def _redis(team_spent):
+def _redis(team_spent, spent=None):
     redis = c._make_mock_redis()
-    redis.get = AsyncMock(side_effect=lambda key: team_spent if key == _TEAM_COUNTER else None)
+    values = {_TEAM_COUNTER: team_spent, **(spent or {})}
+
+    def get(key):
+        value = values.get(key)
+        if isinstance(value, Exception):
+            raise value
+        return value
+
+    redis.get = AsyncMock(side_effect=get)
     return redis
 
 
-async def _post(body, key, team_spent=None, acompletion=None, config=None):
+async def _post(body, key, team_spent=None, acompletion=None, config=None, spent=None,
+                headers=None):
     acompletion = acompletion or AsyncMock(return_value=c._LLM_RESPONSE_MOCK)
-    redis = _redis(team_spent)
+    redis = _redis(team_spent, spent)
     add_to_spend = AsyncMock()
     patches = [
         patch("auth.api_key_manager._fetch_secret", return_value=json.dumps(_KEYS)),
@@ -80,7 +95,8 @@ async def _post(body, key, team_spent=None, acompletion=None, config=None):
         async with AsyncClient(transport=ASGITransport(app=main.app),
                                base_url="http://test") as client:
             resp = await client.post("/v1/chat/completions", json=body,
-                                     headers={"Authorization": f"Bearer {key}"})
+                                     headers={"Authorization": f"Bearer {key}",
+                                              **(headers or {})})
         await main._drain_after_response()
     return resp, acompletion, add_to_spend
 
@@ -133,4 +149,46 @@ async def test_a_misconfigured_team_cap_is_refused_and_says_so():
     assert resp.status_code == 429
     err = resp.json()["error"]
     assert err["code"] == "team_spend_cap_exceeded" and "misconfigured" in err["message"]
+    acompletion.assert_not_called()
+
+
+def _user_config(cap=10):
+    cfg = _config()
+    cfg["users"] = {_USER: {"monthly_spend_cap_usd": cap}}
+    return cfg
+
+
+@pytest.mark.asyncio
+async def test_a_person_over_their_cap_gets_a_429_whatever_x_user_id_says():
+    counter = G00RateLimit.user_spend_key(f"t:{_TENANT}:", _USER)
+    redis_value = {counter: "10"}
+    cfg = _user_config()
+    cfg["proxy"]["allow_user_id_header_override"] = True
+    cfg["proxy"]["allowed_user_id_headers"] = ["*@acme.test"]
+    resp, acompletion, _ = await _post(_BODY, _USER_KEY, spent=redis_value, config=cfg,
+                                       headers={"X-User-ID": "bob@acme.test"})
+    assert resp.status_code == 429, resp.text
+    err = resp.json()["error"]
+    assert err["code"] == "user_spend_cap_exceeded" and _USER in err["message"]
+    assert resp.headers["retry-after"] == "86400"
+    acompletion.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_a_person_under_their_cap_is_served_and_their_cost_counted():
+    resp, _, add_to_spend = await _post(_BODY, _USER_KEY, config=_user_config())
+    assert resp.status_code == 200
+    add_to_spend.assert_awaited_once()
+    assert add_to_spend.await_args.kwargs["user"] == _USER
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap,says", [(-5, "misconfigured"), (10, "could not be checked")])
+async def test_a_cap_that_cannot_be_applied_refuses_and_says_why(cap, says):
+    resp, acompletion, _ = await _post(
+        _BODY, _USER_KEY, config=_user_config(cap),
+        spent={G00RateLimit.user_spend_key(f"t:{_TENANT}:", _USER): ConnectionError("down")})
+    assert resp.status_code == 429, resp.text
+    err = resp.json()["error"]
+    assert err["code"] == "user_spend_cap_exceeded" and says in err["message"]
     acompletion.assert_not_called()

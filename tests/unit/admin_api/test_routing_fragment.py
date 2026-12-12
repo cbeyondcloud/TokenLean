@@ -193,3 +193,24 @@ def test_a_huge_but_valid_integer_bound_is_accepted():
 def test_nul_and_lone_surrogates_are_refused(fragment, path):
     errs = _errors(fragment)
     assert path in errs
+
+
+def test_per_person_caps_are_admin_managed_like_team_caps():
+    fragment = {"users": {"alice@acme.test": {"monthly_spend_cap_usd": 50}},
+                "tenants": {"ACME-PRD-01": {"users": {"bob": {"monthly_spend_cap_usd": 0}}}}}
+    r.validate_fragment(fragment, BASE)
+    assert r.touched(fragment) == {"sections": ["tenants", "users"],
+                                   "tenants": ["ACME-PRD-01"], "teams": [],
+                                   "users": ["alice@acme.test", "bob"]}
+
+
+@pytest.mark.parametrize("fragment,path", [
+    ({"users": {"alice": {"monthly_spend_cap_usd": -1}}}, "users.alice.monthly_spend_cap_usd"),
+    ({"users": {"alice": {"monthly_spend_cap_usd": True}}}, "users.alice.monthly_spend_cap_usd"),
+    ({"users": {"has space": {"monthly_spend_cap_usd": 5}}}, "users.has space"),
+    ({"users": {"alice": {"config": {}}}}, "users.alice.config"),
+    ({"users": {"alice": None}}, "users.alice"),
+    ({"tenants": {"ACME": {"users": {"alice": {"tier": "free"}}}}}, "tenants.ACME.users.alice.tier"),
+])
+def test_an_invalid_person_cap_is_refused_with_its_path(fragment, path):
+    assert path in _errors(fragment)

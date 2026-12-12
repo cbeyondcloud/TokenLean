@@ -1,7 +1,7 @@
 """Usage tags (ST-2): allow-listed request headers stored as ``usage_events.tags``.
 
 Only headers on the allow-list (``billing.metering.tags.headers``: header name -> tag key;
-by default the ten ``X-Agentic-*`` identity headers an agent framework sends) become tags.
+by default the eleven ``X-Agentic-*`` identity headers an agent framework sends) become tags.
 Any other header is ignored. Values are trimmed, capped at ``max_value_chars``, must be
 printable ASCII, and a value that looks like a credential is dropped, never stored. The
 tags are what the CALLER asserts, for attribution: they never select a team, a limit or a
@@ -23,12 +23,14 @@ FRAMEWORK = {
     "x-agentic-parent-agent": "planner@1.2.0",
     "x-agentic-tier": "standard",
     "x-agentic-policy-version": "9fceb02d0ae598e95dc970b74767f19372d61af8",
+    "x-agentic-tool": "ide-agent",
 }
 EXPECTED = {
     "team": "payments", "user": "dev@acme.test", "repo": "github.com/acme/shop",
     "pipeline": "feature", "run_id": "3f2b9c3e-8a51-4c1e-9d7a-2b9e0c4d5f61",
     "step": "implement", "agent": "builder@1.4.0", "parent_agent": "planner@1.2.0",
     "tier": "standard", "policy_version": "9fceb02d0ae598e95dc970b74767f19372d61af8",
+    "tool": "ide-agent",
 }
 
 
@@ -37,7 +39,7 @@ def _cfg(**tags):
 
 
 class TestTheDefaultAllowList:
-    def test_names_the_ten_identity_headers(self):
+    def test_names_the_eleven_identity_headers(self):
         assert {h.lower(): k for h, k in DEFAULT_TAG_HEADERS.items()} == {
             h: EXPECTED_KEY for h, EXPECTED_KEY in zip(FRAMEWORK, EXPECTED)}
 
@@ -54,7 +56,7 @@ class TestTheDefaultAllowList:
         assert usage_tags.tenant_only_keys({"billing": {"metering": shipped}}) == \
             frozenset(usage_tags.DEFAULT_TENANT_ONLY_KEYS)
 
-    def test_all_ten_are_stored(self):
+    def test_all_eleven_are_stored(self):
         assert extract_tags(FRAMEWORK, {}) == EXPECTED
 
     def test_a_header_not_on_the_list_is_ignored(self):

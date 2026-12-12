@@ -49,7 +49,7 @@ MUST_BE_OFF = [
 ]
 
 
-def _lite_config(monkeypatch):
+def _lite_config(monkeypatch, params=None):
     monkeypatch.chdir(_REPO)          # the template's params_dir is repo-relative
     monkeypatch.setenv("CONFIG_LOCAL_PATH", _TEMPLATE)
     monkeypatch.setenv("CONFIG_OVERLAYS", _PROFILE)
@@ -58,7 +58,8 @@ def _lite_config(monkeypatch):
     monkeypatch.setattr(config_loader, "_sleep", lambda s: None)
     # The profile alone: a checkout's own gitignored config/params/*.yaml (a commercial
     # tiers.yaml with a rate_card) is not part of what the profile sets.
-    monkeypatch.setattr(config_loader, "merge_params_dir", lambda base, params_dir: base)
+    monkeypatch.setattr(config_loader, "merge_params_dir",
+                        lambda base, params_dir: params(base) if params else base)
     return copy.deepcopy(config_loader.load_config(required=True))
 
 
@@ -126,6 +127,24 @@ def test_profile_turns_the_team_level_on(monkeypatch):
     recorded = set(DEFAULT_TAG_HEADERS.values())
     assert set(g18["langfuse_tag_keys"]) <= recorded
     assert g18["langfuse_session_tag"] in recorded
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Agentic-Run-Id": "run_id"}],
+                         ids=["records nothing", "records the run only"])
+def test_profile_leaves_the_operator_s_tag_list_alone(monkeypatch, headers):
+    """A list an operator narrowed stays narrowed: an overlay merges mappings, so any header
+    the profile restated would be recorded again."""
+    from billing.tags import extract_tags
+
+    def params(base):
+        tags = base.setdefault("billing", {}).setdefault("metering", {}).setdefault("tags", {})
+        tags["headers"] = dict(headers)
+        return base
+
+    cfg = _lite_config(monkeypatch, params)
+    assert cfg["billing"]["metering"]["tags"]["headers"] == headers
+    sent = {"x-agentic-user": "alice@example.com", "x-agentic-tool": "ide", "x-agentic-run-id": "r1"}
+    assert extract_tags(sent, cfg) == ({"run_id": "r1"} if headers else None)
 
 
 def test_only_approved_groups_enabled(monkeypatch):

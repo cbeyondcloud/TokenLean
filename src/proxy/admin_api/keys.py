@@ -1,4 +1,4 @@
-"""/admin/keys (ST-9): create, list, revoke and rotate proxy keys.
+"""/admin/keys (ST-9): create, list, revoke, rotate, suspend and resume proxy keys.
 
 The engine is ``auth.api_key_manager`` (the same writes ``issue-key.sh`` and the management
 console make), over whichever key store ``key_store.backend`` selects. A key is named by its
@@ -11,8 +11,12 @@ Scope (``admin_api.common``): an unbound admin key manages every tenant's keys; 
 admin key only its own team's keys of its own tenant. For such a key a listing is that team's
 whatever the query says; a create naming another tenant or team, or asking for a trust flag
 (``admin``, ``gateway``), is refused (403); revoking or rotating another team's key is "not
-found" (404), as is any id that names no key. Every change writes one audit row
-(``proxy_key.created`` / ``.revoked`` / ``.rotated``) with ids only, never a key or a hash.
+found" (404), as is any id that names no key, and rotating a key of its team it could not
+have created (a trust flag, another tier, a per_user-listed user, a field it cannot set) is
+refused (403), its own excepted. A suspension is reversible; one set by an
+unbound admin can be lifted only by an unbound admin, and a key cannot suspend itself.
+Every change writes one audit row (``proxy_key.created`` / ``.revoked`` / ``.rotated`` /
+``.suspended`` / ``.resumed``) with ids only, never a key or a hash.
 """
 import asyncio
 import json
@@ -31,7 +35,8 @@ from tenancy.teams import valid_team_name
 logger = logging.getLogger(__name__)
 
 TIERS = ("free", "enterprise")
-CREATE_FIELDS = ("tenant_id", "team", "user", "tier", "label", "admin", "gateway")
+CREATE_FIELDS = ("tenant_id", "team", "user", "tier", "label", "admin", "gateway",
+                 "expires_at")
 _TENANT_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
 _MAX_LABEL = 128
 
@@ -50,6 +55,12 @@ async def _engine(fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
     except km.AmbiguousKeyId as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except km.KeyRightsRefused as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except km.KeySuspensionLocked as exc:
+        raise HTTPException(status_code=403, detail=(
+            "This key was suspended by an unbound admin: only an unbound admin can resume "
+            "it.")) from exc
     except km.KeyScopeError as exc:
         raise HTTPException(status_code=403, detail=(
             "A team-bound admin key cannot bind a user who holds a key of the tenant outside "
@@ -101,6 +112,12 @@ def _check_create(body: Dict[str, Any], scope: AdminScope, config: Any = None) -
     for flag in ("admin", "gateway"):
         if flag in body and not isinstance(body[flag], bool):
             raise field_error(flag, "true or false")
+    expires_at = body.get("expires_at")
+    if expires_at is not None:
+        try:
+            km.future_expiry(expires_at)
+        except ValueError as exc:
+            raise field_error("expires_at", str(exc)) from exc
     if scope.team_bound:
         if tenant not in (None, scope.caller_tenant) or team not in (None, scope.team):
             raise HTTPException(status_code=403, detail=(
@@ -120,6 +137,7 @@ def _check_create(body: Dict[str, Any], scope: AdminScope, config: Any = None) -
     return {"tenant_id": tenant, "tier": tier, "admin": bool(body.get("admin")),
             "gateway": bool(body.get("gateway")), "team": team, "user": user,
             "extra": {"label": label} if label is not None else None,
+            "expires_at": expires_at,
             "user_team_scope": scope.team if scope.team_bound and user is not None else None}
 
 
@@ -163,8 +181,22 @@ async def revoke(wanted: str, scope: AdminScope, audit_logger, config) -> Dict:
 async def rotate(wanted: str, scope: AdminScope, audit_logger, config) -> Dict:
     if not km.valid_key_id(wanted):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if scope.caller_expires:
+        # The answer carries the new raw key, which can outlast the caller's and holds the
+        # replaced key's rights.
+        raise HTTPException(status_code=403, detail=(
+            "Refused: an expiring admin key cannot rotate keys; use one without an expiry."))
     ensure_auditable(audit_logger, config)
-    result = await _engine(km.rotate_key, wanted, **_engine_scope(scope))
+    # A team-bound admin may not take, by rotating it, a key it could not create (a trust flag,
+    # another tier, a per_user-listed user, a field it cannot set), its own excepted; any
+    # caller's key must still be live (TL-179). Checked inside the store write.
+    reserved = frozenset()
+    if scope.team_bound:
+        rate_limit = config.get("rate_limit") if isinstance(config, dict) else None
+        per_user = rate_limit.get("per_user") if isinstance(rate_limit, dict) else None
+        reserved = frozenset(per_user) if isinstance(per_user, dict) else frozenset()
+    caller = km.RotationCaller(scope.caller_key_hash, reserved_users=reserved)
+    result = await _engine(km.rotate_key, wanted, caller=caller, **_engine_scope(scope))
     if result is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     raw, key_hash, metadata, old = result
@@ -175,4 +207,21 @@ async def rotate(wanted: str, scope: AdminScope, audit_logger, config) -> Dict:
     return {"key": raw, **view, "replaced_key_id": old["key_id"], "notice": ONCE}
 
 
-__all__ = ["create", "listing", "revoke", "rotate", "AdminError"]
+async def set_suspension(wanted: str, suspended: bool, scope: AdminScope, audit_logger,
+                         config) -> Dict:
+    if not km.valid_key_id(wanted):
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    if suspended and scope.caller_key_id and wanted.startswith(scope.caller_key_id):
+        raise HTTPException(status_code=403, detail=(
+            "Refused: an admin key cannot suspend itself; use another admin key."))
+    ensure_auditable(audit_logger, config)
+    view = await _engine(km.set_key_suspended, wanted, suspended, **_engine_scope(scope))
+    if view is None:
+        raise HTTPException(status_code=404, detail=NOT_FOUND)
+    await audit(audit_logger, tenant_id=view["tenant_id"], actor=scope.actor,
+                action="proxy_key.suspended" if suspended else "proxy_key.resumed",
+                details=view)
+    return view
+
+
+__all__ = ["create", "listing", "revoke", "rotate", "set_suspension", "AdminError"]

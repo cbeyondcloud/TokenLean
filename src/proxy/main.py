@@ -40,7 +40,7 @@ litellm.suppress_debug_info = True
 from auth.api_key_manager import (
     validate_proxy_key, is_admin_key, is_gateway_key, is_suspended,
     is_contract_inactive, get_ip_allowlist, key_cached_and_fresh, key_store_backend_installed,
-    key_team, key_user, key_store_stale, is_platform_admin,
+    key_team, key_user, key_store_stale, is_platform_admin, is_expired,
 )
 from net.client_ip import ClientIPMiddleware, request_client_ip
 from net.ip_allowlist import ip_allowed
@@ -756,6 +756,23 @@ async def admin_rotate_key(key_id: str, request: Request):
     scope = await _admin_caller(request, "proxy key management")
     rotated = await keys.rotate(key_id, scope, _audit_logger, get_config())
     return JSONResponse(content=rotated, headers=_NO_STORE)
+
+
+@app.post("/admin/keys/{key_id}/suspend")
+async def admin_suspend_key(key_id: str, request: Request):
+    """Refuse one key until it is resumed: at once here, on the other replicas within the
+    key store's refresh interval."""
+    from admin_api import keys
+    scope = await _admin_caller(request, "proxy key management")
+    return await keys.set_suspension(key_id, True, scope, _audit_logger, get_config())
+
+
+@app.post("/admin/keys/{key_id}/resume")
+async def admin_resume_key(key_id: str, request: Request):
+    """Lift one key's suspension (not a tenant-wide one)."""
+    from admin_api import keys
+    scope = await _admin_caller(request, "proxy key management")
+    return await keys.set_suspension(key_id, False, scope, _audit_logger, get_config())
 
 
 # ---------------------------------------------------------------------------
@@ -1655,8 +1672,10 @@ def _bump_spend_counter(ctx) -> None:
     if cost <= 0:
         return
     try:
-        # A team's request also adds to the team's counter (ST-1, G00's team spend cap).
-        _after_response(add_to_spend(counter_prefix(ctx), cost, team=getattr(ctx, "team", None)),
+        # A team's request also adds to the team's counter (ST-1, G00's team spend cap),
+        # and a user-bound key's to the user's (#172).
+        _after_response(add_to_spend(counter_prefix(ctx), cost, team=getattr(ctx, "team", None),
+                                     user=getattr(ctx, "key_user", None)),
                         "spend-counter")
     except RuntimeError:
         pass
@@ -2418,6 +2437,8 @@ async def _serve_request_core(
     params["_auth_gateway"] = is_gateway_key(tenant_metadata)
     # The team the key is bound to (ST-1), "" for none: it outranks a gateway's X-Team.
     params["_auth_team"] = key_team(tenant_metadata) or ""
+    # The user the key is bound to (ST-9), "" for none: G00's per-person spend cap (#172).
+    params["_auth_user"] = key_user(tenant_metadata) or ""
     # G00 rate-limits on the key-bound identity, never an X-User-ID override (which the
     # caller chooses within its allowlist). _authenticate records it before any override.
     params["_auth_principal"] = str(
@@ -2534,13 +2555,26 @@ async def _serve_request_core(
                         "Ask your administrator to raise the team's cap, or wait for the "
                         "next billing period."
                         if exc.limit_type == "team_spend_cap_exceeded"
+                        else f"Your spend cap is misconfigured ({exc.scope}). "
+                        "Ask your administrator to set it to a positive amount."
+                        if exc.limit_type == "user_spend_cap_exceeded"
+                        and "cap_invalid=" in exc.scope
+                        else f"Your spend cap could not be checked ({exc.scope}). "
+                        "Try again shortly."
+                        if exc.limit_type == "user_spend_cap_exceeded"
+                        and "check_failed=" in exc.scope
+                        else f"Your monthly spend cap is exceeded ({exc.scope}). "
+                        "Ask your administrator to raise it, or wait for the next billing "
+                        "period."
+                        if exc.limit_type == "user_spend_cap_exceeded"
                         else f"Rate limit exceeded: {exc.limit_type} for {exc.scope}"
                     ),
                     "type": "rate_limit_exceeded",
                     "code": (
                         exc.limit_type
                         if exc.limit_type in ("quota_exceeded", "spend_cap_exceeded",
-                                              "team_spend_cap_exceeded")
+                                              "team_spend_cap_exceeded",
+                                              "user_spend_cap_exceeded")
                         else "rate_limit_exceeded"
                     ),
                 }
@@ -3337,6 +3371,19 @@ async def _authenticate(
     _state = getattr(request, "state", None)
     if _state is not None:
         _state.key_principal = user_id
+        # For a route that acts on keys or calls the pipeline itself (the portal's rotate and
+        # docs chat): the key's bound user and its expiry, and which stored key it is (the
+        # portal's rotate copies the caller's own key, TL-179).
+        _state.key_user = bound_user
+        _state.key_hash = hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+        _state.key_expires_at = (tenant_metadata.get("expires_at")
+                                 if isinstance(tenant_metadata, dict) else None)
+
+    if is_expired(tenant_metadata):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="API key expired. Ask your platform team for a new key.",
+        )
 
     # Suspended keys authenticate to a known tenant but are rejected here (403).
     # The suspended flag is set out-of-band by the key-store lifecycle; the proxy

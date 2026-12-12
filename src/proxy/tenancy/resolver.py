@@ -22,6 +22,7 @@ G00/G18 act on is stamped onto the request context once, by ``apply_caller_ident
 """
 import hashlib
 import logging
+import re
 from typing import Dict, Optional
 
 from tenancy.context import TenantContext
@@ -155,13 +156,14 @@ def apply_caller_identity(ctx, headers: Dict[str, str]) -> None:
 
     ``main._serve_core`` records the key's facts in ``ctx.params`` as ``_auth_*`` for EVERY
     key (overwriting any ``_auth_*`` field a client put in the JSON body). This turns them
-    into the three fields G00 and G18 read:
+    into the fields G00 and G18 read:
 
     * ``ctx.is_gateway_key`` — the key's ``gateway`` flag;
     * ``ctx.key_principal`` — the key-bound identity (the tenant id for a dict-metadata key,
       the user for a legacy key), captured BEFORE any X-User-ID override: an allow-listed
       override is still the caller's choice, so it must never select a rate-limit bucket.
       ``ctx.user_id`` stays the attribution id;
+    * ``ctx.key_user`` — the user the key is bound to (``_auth_user``), "" for none;
     * ``ctx.team`` — :func:`resolve_team`, from the key's team binding (``_auth_team``) and
       the ``X-Team`` header.
 
@@ -171,8 +173,19 @@ def apply_caller_identity(ctx, headers: Dict[str, str]) -> None:
     ctx.is_gateway_key = bool(params.get("_auth_gateway", False))
     ctx.key_principal = str(params.get("_auth_principal") or params.get("_auth_tenant_id")
                             or getattr(ctx, "user_id", "") or "")
+    ctx.key_user = str(params.get("_auth_user") or "")
     ctx.team = resolve_team(headers.get("x-team"), ctx.is_gateway_key,
                             key_team=params.get("_auth_team"))
+
+
+def user_tag(user: str) -> str:
+    """:func:`team_tag` for a person's counter, except that a name shaped like a digest is
+    digested too: otherwise a user named ``h-<16 hex>`` would share the counter of whoever
+    digests to that."""
+    tag = team_tag(user)
+    if tag == user and re.fullmatch(r"h-[0-9a-f]{16}", tag):
+        return "h-" + hashlib.sha256(tag.encode("utf-8")).hexdigest()[:16]
+    return tag
 
 
 def register_tenant(api_key_hash: str, ctx: TenantContext) -> None:

@@ -46,6 +46,8 @@ DEFAULT_TAG_HEADERS: Dict[str, str] = {
     "X-Agentic-Parent-Agent": "parent_agent",
     "X-Agentic-Tier": "tier",
     "X-Agentic-Policy-Version": "policy_version",
+    # The client tool the request came from (a coding agent, an IDE extension, a script).
+    "X-Agentic-Tool": "tool",
 }
 DEFAULT_MAX_VALUE_CHARS = 256
 _MAX_VALUE_CHARS_CEILING = 1024

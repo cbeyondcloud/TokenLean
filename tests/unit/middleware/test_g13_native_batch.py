@@ -496,6 +496,19 @@ class TestNativeBatchCostReachesTheSpendCap:
         assert stored["spend"] == {"r0": {"prefix": "t:acme:", "model": "m", "team": "payments"},
                                    "r1": {"prefix": "t:acme:", "model": "m"}}
 
+    async def test_a_person_s_native_answer_is_added_to_their_counter(self, monkeypatch):
+        from middleware.g00_rate_limit import G00RateLimit
+        redis = MagicMock()
+        redis.hset = AsyncMock()
+        items = [{"request_id": "r0", "model": "gpt-4o-mini", "spend_prefix": "t:acme:",
+                  "spend_user": "alice"}]
+        with patch.object(g13_batch, "_get_redis", return_value=redis):
+            await g13_batch._record_batch_job("job-1", "openai", items)
+        meta = json.loads(redis.hset.await_args.args[2])
+        added = await self._poll(monkeypatch, meta)
+        assert [key for key, _cost in added] == [
+            G00RateLimit.spend_key("t:acme:"), G00RateLimit.user_spend_key("t:acme:", "alice")]
+
     async def test_a_team_s_answer_is_added_to_the_team_s_counter_too(self, monkeypatch):
         from middleware.g00_rate_limit import G00RateLimit
         from savings.calculator import estimate_cost
