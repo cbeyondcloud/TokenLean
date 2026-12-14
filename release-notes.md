@@ -21,6 +21,13 @@ Add a new `###` item under today's date header; only start a new `## YYYY-MM-DD`
 date changes.
 -->
 
+## 2026-12-14
+
+### By-tool usage views, key states in the portal, and Gemini CLI and Cursor setup — Enhancement (OSS + Enterprise)
+The portal's Rollup now groups by **Tool**, **Tool × Day** and **Agent**, and Observability has a usage-by-client-tool panel (the `X-Agentic-Tool` tag; untagged requests show as `(none)`). Settings lists each proxy key as Active, Suspended or Expired (with its expiry date) with Suspend / Resume (`/portal/proxy-keys`, the same engine and rules as `/admin/keys`; a refusal is shown as the server words it), and shows per-person USD caps read-only (they are set in the gateway configuration). The client guide and README gain Gemini CLI and Cursor setup: Cursor cannot send custom headers, so its calls show as `(none)` unless its key is issued for it alone.
+- **OSS:** Gemini CLI and Cursor setup in `docs/client-onboarding.md` and the README; an organisation's own developer-tool policy may manage these settings centrally. The key engine gains an additive, default-off `tenant_bound` suspension scope (`km.set_key_suspended`, `AdminScope`): `/admin/keys` behaves as before.
+- **[Enterprise]:** the by-tool views, key states, Suspend / Resume and per-person caps in the portal — <https://tokenlean.cbeyond.cloud/>
+
 ## 2026-12-11
 
 ### Rotating keys can no longer hand a developer an admin or gateway key — Bug fix

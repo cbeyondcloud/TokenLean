@@ -511,3 +511,69 @@ async def test_a_team_admin_cannot_bind_a_user_with_a_global_per_user_limit(env)
     assert _stored(store) == before and audit.rows == []
     r = await _create({"tenant_id": "acme", "team": "payments", "user": "vip@acme.test"})
     assert r.status_code == 201                            # an unbound admin may
+
+
+# ── tenant_bound: a portal sign-in's scope (one tenant, no team filter) ─────────────────
+
+def _tenant_bound(tenant="acme"):
+    from admin_api.common import AdminScope
+    return AdminScope(caller_tenant=tenant, team=None, actor="portal:owner@acme.test",
+                      tenant_bound=True)
+
+
+async def test_a_tenant_bound_scope_can_still_revoke_and_rotate_in_its_tenant(env):
+    """The flag belongs to suspension only: revoke and rotate take the tenant scope as before."""
+    from admin_api import keys
+    store, audit, cfg = env
+    plain = akm.key_id(hashlib.sha256(PLAIN.encode()).hexdigest())
+    from fastapi import HTTPException
+    # Rotate reaches the engine with the tenant scope: its own rights rule answers (403), not
+    # a TypeError turned into "key store unavailable" (503).
+    with pytest.raises(HTTPException) as rot:
+        await keys.rotate(plain, _tenant_bound(), audit, cfg)
+    assert rot.value.status_code == 403
+    assert (await keys.revoke(plain, _tenant_bound(), audit, cfg))["revoked"] is True
+    other = akm.key_id(hashlib.sha256(ROOT.encode()).hexdigest())  # another tenant's key
+    with pytest.raises(HTTPException) as err:
+        await keys.revoke(other, _tenant_bound(), audit, cfg)
+    assert err.value.status_code == 404 and ROOT_HASH in _stored(store)
+
+
+ROOT_HASH = hashlib.sha256(ROOT.encode()).hexdigest()
+
+
+async def test_a_tenant_bound_suspension_is_not_locked_and_cannot_lift_an_unbound_lock(env):
+    from admin_api import keys
+    from fastapi import HTTPException
+    store, audit, cfg = env
+    kid = akm.key_id(hashlib.sha256(PLAIN.encode()).hexdigest())
+    plain_hash = hashlib.sha256(PLAIN.encode()).hexdigest()
+    # Suspended by the tenant-bound caller: no lock, and the same caller may resume it.
+    await keys.set_suspension(kid, True, _tenant_bound(), audit, cfg)
+    assert "key_suspend_locked" not in _stored(store)[plain_hash]
+    await keys.set_suspension(kid, False, _tenant_bound(), audit, cfg)
+    assert "key_suspended" not in _stored(store)[plain_hash]
+    # Suspended by an unbound admin: locked, and the tenant-bound caller cannot lift it.
+    assert (await _call("POST", f"/admin/keys/{kid}/suspend")).status_code == 200
+    assert _stored(store)[plain_hash]["key_suspend_locked"] is True
+    with pytest.raises(HTTPException) as err:
+        await keys.set_suspension(kid, False, _tenant_bound(), audit, cfg)
+    assert err.value.status_code == 403 and "unbound admin" in err.value.detail
+    assert _stored(store)[plain_hash]["key_suspended"] is True
+
+
+async def test_a_tenant_bound_scope_stays_inside_its_tenant(env):
+    from admin_api import keys
+    store, audit, cfg = env
+    other = akm.key_id(ROOT_HASH)
+    assert await _engine_none(keys, other, audit, cfg)
+    assert "key_suspended" not in _stored(store)[ROOT_HASH]
+
+
+async def _engine_none(keys, kid, audit, cfg):
+    from fastapi import HTTPException
+    try:
+        await keys.set_suspension(kid, True, _tenant_bound(), audit, cfg)
+    except HTTPException as exc:
+        return exc.status_code == 404
+    return False

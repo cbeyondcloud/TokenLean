@@ -199,6 +199,38 @@ Codex's identifying headers (`originator`, `user-agent`, `session-id`, `thread-i
 tenant, which keeps prompt caching working. While the model writes a long tool call, the stream
 sends `: keepalive` comments (every 15 s by default), so Codex's idle timeout does not cut it.
 
+#### Gemini CLI
+Gemini CLI reads its endpoint and key from the environment (persist them in `~/.gemini/.env`
+or export them for a one-off session). Point it at the proxy's native Gemini route, with no
+`/v1beta` suffix, and use your proxy key as the API key:
+```bash
+export GOOGLE_GEMINI_BASE_URL="$PROXY_ENDPOINT"   # e.g. http://localhost:4000 (no path suffix)
+export GEMINI_API_KEY="$PROXY_API_KEY"            # your proxy key, not a Google key
+# Tag the traffic with the tool, so usage can be viewed per tool. The value is one string
+# of `Name: value` pairs separated by commas:
+export GEMINI_CLI_CUSTOM_HEADERS="X-Agentic-Tool: gemini-cli"
+gemini
+```
+The `X-Agentic-Tool` header is optional; without it the calls show as `(none)` in the
+portal's by-tool views.
+
+#### Cursor
+Cursor sends its requests through its own settings, not environment variables. In
+**Settings > Models**, enter your proxy key as the OpenAI API key and turn on **Override
+OpenAI Base URL**, setting it to `$PROXY_ENDPOINT/v1` (for example `http://localhost:4000/v1`).
+Add the model ids your proxy routes as custom models.
+
+Cursor cannot send a custom header, so its calls carry no `X-Agentic-Tool` tag and show as
+`(none)` in the by-tool views. To attribute them anyway, ask your key administrator for a key
+used by Cursor only (a key bound to a team or a user of its own): the by-team and by-user views
+then tell Cursor's spend apart.
+
+#### Managed by your organisation
+An organisation may manage these tool settings centrally, with its own tooling. If you work
+under your organisation's developer-tool policy, the base URL, key and tool tag may already be
+set for you, and a setting you change by hand can be overwritten by it. Ask your platform team
+which applies.
+
 ### Java
 ```java
 // Before

@@ -257,6 +257,14 @@ export ANTHROPIC_BASE_URL="$PROXY_ENDPOINT"     # e.g. http://localhost:4000 —
 export ANTHROPIC_AUTH_TOKEN="$PROXY_API_KEY"    # sent as Bearer (or ANTHROPIC_API_KEY → x-api-key)
 ```
 To see usage per tool, have each client send `X-Agentic-Tool` (Claude Code: `ANTHROPIC_CUSTOM_HEADERS="X-Agentic-Tool: claude-code"`; Codex CLI: `http_headers` on the model provider; Gemini CLI: `GEMINI_CLI_CUSTOM_HEADERS`). A client that cannot send a custom header shows as `(none)`.
+
+**Gemini CLI** → the native Gemini route; no `/v1beta` suffix:
+```bash
+export GOOGLE_GEMINI_BASE_URL="$PROXY_ENDPOINT"
+export GEMINI_API_KEY="$PROXY_API_KEY"
+export GEMINI_CLI_CUSTOM_HEADERS="X-Agentic-Tool: gemini-cli"   # `Name: value, Name2: value2`
+```
+**Cursor** → Settings > Models: your proxy key as the OpenAI API key and **Override OpenAI Base URL** set to `$PROXY_ENDPOINT/v1`. Cursor cannot send custom headers, so its calls are untagged and show as `(none)` unless the key itself is issued for Cursor alone. An organisation may manage these settings centrally with its own tooling (your organisation's developer-tool policy); full steps in [Client onboarding](docs/client-onboarding.md#gemini-cli).
 Optional **coding-agent plugin** (`plugins/delegate/`, for Claude Code, Codex CLI, Gemini CLI and Cursor): when the agent goes to read a large file whole, the plugin hands the question to a cheap worker model through the proxy, and only the short answer (with `path:line` citations) enters context. Measure first with `plugins/delegate/scripts/measure_read_share.py`: on our own sessions such reads were only 0.2–0.3% of input cost. A platform team can store the worker's instructions and model on the proxy as a named preset (`TOKENLEAN_DELEGATE_PRESET`, header `X-Preset`). See [Client onboarding](docs/client-onboarding.md#coding-agent-plugin-delegate-large-file-reads-optional).
 
 **Gemini SDK** → `…/v1beta/models/{model}:generateContent`
@@ -812,6 +820,7 @@ never gate the optimisations.
 | **Worker presets** for delegated calls — a caller sends `X-Preset: <name>` and gets the stored instructions, model and temperature | ✅ OSS engine, `delegation.presets` in `config.yaml` (default none) | ✅ + **presets console** in the Agents tab (per team, audited) + a **delegated-work summary** by agent and team (measured worker tokens and cost; an optional reference-model figure labelled as an estimate) |
 | Intent-orchestration **engine** (config-driven agent registry) | ✅ OSS | ✅ + **Agents console** (declare/govern agents from the portal) + routing-decision audit + ML intent classifier |
 | **Self-tuning learning loop** — auto-switches off optimisations that stop paying off per tenant | rule-**applying** engine (G24) ✅ | ✅ managed miner that **learns** the rules from your usage (with a safety denylist — cache/routing/safety are never skipped) |
+| **Usage by client tool, key states and per-person caps** (the `X-Agentic-Tool` tag; figures are config-priced estimates) | the tag and the `tool` rollup dimension; per-key suspend / resume and expiry on `/admin/keys`; per-person USD caps in `config.yaml` | **[Enterprise]** ✅ + group by tool in the portal and an Observability panel, each proxy key shown Active / Suspended / Expired with Suspend / Resume, per-person caps shown read-only |
 | **Cost by team** (chargeback / showback; figures are config-priced estimates) | team on every usage record; `/admin/usage-export` with team, user and cost | ✅ + group by team in the portal and operator console, chargeback CSV by team, user and day |
 | **Outbound webhooks** (signed spend, guardrail, PII and trial events) | event hooks ship; no delivery | **[Enterprise]** signed delivery with retries, a self-service **Webhooks** tab, optional trial-warning email (configurable, off by default), and trial warnings sent on a timer, so a tenant that stops calling still hears its trial is ending |
 | **Free trials** — days AND requests (whichever first), 402 on expiry, trial traffic never invoiced | gate + `/portal/trial` status ✅ OSS (default-off) | ✅ admin-console lifecycle (start/extend/convert/cancel + audit), fleet view, portal trial card/banner + 80/90% `trial.threshold`/`trial.expired` webhooks |
