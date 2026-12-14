@@ -73,7 +73,9 @@ async def _engine(fn, *args, **kwargs):
         raise _store_unavailable(exc) from exc
 
 
-def _engine_scope(scope: AdminScope) -> Dict[str, Optional[str]]:
+def _engine_scope(scope: AdminScope) -> Dict[str, Any]:
+    if scope.tenant_bound:
+        return {"tenant_id": scope.caller_tenant, "team": None}
     if scope.team_bound:
         return {"tenant_id": scope.caller_tenant, "team": scope.team}
     return {"tenant_id": None, "team": None}
@@ -215,7 +217,9 @@ async def set_suspension(wanted: str, suspended: bool, scope: AdminScope, audit_
         raise HTTPException(status_code=403, detail=(
             "Refused: an admin key cannot suspend itself; use another admin key."))
     ensure_auditable(audit_logger, config)
-    view = await _engine(km.set_key_suspended, wanted, suspended, **_engine_scope(scope))
+    # Only the suspension's lock knows a tenant-bound caller (km.set_key_suspended).
+    bound = {"tenant_bound": True} if scope.tenant_bound else {}
+    view = await _engine(km.set_key_suspended, wanted, suspended, **_engine_scope(scope), **bound)
     if view is None:
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     await audit(audit_logger, tenant_id=view["tenant_id"], actor=scope.actor,

@@ -310,6 +310,7 @@ tests/unit/billing/test_merge_billing_config.py
 tests/unit/test_pipeline_tiers.py
 tests/unit/test_alert_rules.py
 tests/unit/api/test_portal.py
+tests/unit/api/test_portal_keys.py
 tests/unit/api/test_admin.py
 tests/unit/api/test_portal_auth.py
 tests/unit/api/test_email_sender.py

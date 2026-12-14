@@ -44,6 +44,9 @@ class AdminScope:
     caller_key_id: str = ""
     caller_expires: bool = False
     caller_key_hash: str = ""
+    # A portal sign-in: confined to caller_tenant with no team filter, and never an unbound
+    # admin for a key suspension's lock.
+    tenant_bound: bool = False
 
     @property
     def team_bound(self) -> bool:

@@ -1372,13 +1372,15 @@ def revoke_key(wanted: str, *, tenant_id: Optional[str] = None,
 
 
 def set_key_suspended(wanted: str, suspended: bool, *, tenant_id: Optional[str] = None,
-                      team: Optional[str] = None) -> Optional[dict]:
+                      team: Optional[str] = None, tenant_bound: bool = False) -> Optional[dict]:
     """Suspend or resume the one key ``wanted`` names, if it is in the scope. Returns its
     view, or None (not found, outside the scope, or a legacy string-format entry: nothing
     written). Reversible, and independent of the tenant-wide ``suspended`` flag.
 
     A suspension set with no ``team`` scope is locked: a team scope cannot lift it
-    (:class:`KeySuspensionLocked`), and suspending the key again does not unlock it."""
+    (:class:`KeySuspensionLocked`), and suspending the key again does not unlock it.
+    ``tenant_bound`` (a portal sign-in: one tenant, no team filter) is treated as a team scope
+    for that lock only: it neither sets the lock nor lifts one."""
     found: dict = {}
 
     def apply(store):
@@ -1390,10 +1392,10 @@ def set_key_suspended(wanted: str, suspended: bool, *, tenant_id: Optional[str] 
         before = dict(entry)
         if suspended:
             entry["key_suspended"] = True
-            if team is None:
+            if team is None and not tenant_bound:
                 entry["key_suspend_locked"] = True
         else:
-            if team is not None and entry.get("key_suspend_locked"):
+            if (team is not None or tenant_bound) and entry.get("key_suspend_locked"):
                 raise KeySuspensionLocked("the key was suspended outside a team scope")
             entry.pop("key_suspended", None)
             entry.pop("key_suspend_locked", None)
