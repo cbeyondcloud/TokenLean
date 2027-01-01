@@ -1,6 +1,6 @@
 # Pinned by digest: a rebuild takes the same OS and Python patch level. Dependabot proposes
 # the tag's new digest for review (.github/dependabot.yml), never a new tag.
-FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34
+FROM python:3.11-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
 WORKDIR /app
 
